@@ -52,6 +52,7 @@ try {
 
     # --- Compilar y firmar (la clave no tiene contraseña) --------------------
     $env:TAURI_SIGNING_PRIVATE_KEY = $key
+    Write-Host "Si pide la contraseña de la clave, presiona Enter (no tiene)." -ForegroundColor Yellow
     npm run tauri build
     if ($LASTEXITCODE -ne 0) { throw "Falló la compilación." }
 
