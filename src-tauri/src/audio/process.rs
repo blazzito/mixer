@@ -27,6 +27,11 @@ impl Drop for OwnedHandle {
 /// Comprobar que siga vivo evita tratar sesiones de apps cerradas como si
 /// estuvieran abiertas y, si Windows reutiliza el PID, confundir procesos.
 pub fn exe_name(pid: u32) -> Option<String> {
+    exe_path(pid).and_then(|path| file_name_lower(&path))
+}
+
+/// Ruta completa del ejecutable de un proceso vivo (ver [`exe_name`]).
+pub fn exe_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -64,12 +69,11 @@ fn query_image_name(handle: &OwnedHandle, capacity: usize) -> Option<String> {
     }
     .ok()?;
 
-    let path = String::from_utf16_lossy(buf.get(..len as usize)?);
-    file_name_lower(&path)
+    Some(String::from_utf16_lossy(buf.get(..len as usize)?))
 }
 
 /// Última parte de una ruta de Windows, en minúsculas.
-fn file_name_lower(path: &str) -> Option<String> {
+pub fn file_name_lower(path: &str) -> Option<String> {
     let name = path.rsplit(['\\', '/']).next()?.trim();
     if name.is_empty() {
         None

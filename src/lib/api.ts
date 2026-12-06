@@ -27,6 +27,8 @@ export interface Device {
 
 export interface AppInfo {
   exe: string;
+  /** Nombre legible (descripción del .exe o el exe sin extensión). */
+  name: string;
   channelId: string | null;
   running: boolean;
   active: boolean;
@@ -77,6 +79,8 @@ export const api = {
   updateChannel: (id: string, patch: ChannelPatch) => invoke("update_channel", { id, patch }),
   deleteChannel: (id: string) => invoke("delete_channel", { id }),
   reorderChannels: (ids: string[]) => invoke("reorder_channels", { ids }),
+  /** Ícono como `data:image/png;base64,...`, o null si no se pudo leer. */
+  getAppIcon: (exe: string) => invoke<string | null>("get_app_icon", { exe }),
 };
 
 export const events = {

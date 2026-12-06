@@ -1,179 +1,199 @@
 <script lang="ts">
-  // Fase 2: vista provisional de diagnóstico del motor (la reemplaza el
-  // mezclador de la fase 3). Muestra el estado y los eventos en vivo.
+  // Mezclador: columna Maestro (con las apps sin asignar) y una por canal.
   import { onMount } from "svelte";
-  import { api, events, type MixerState, type LevelsPayload } from "./lib/api";
+  import Column from "./lib/Column.svelte";
+  import DeviceSelect from "./lib/DeviceSelect.svelte";
+  import DragLayer from "./lib/DragLayer.svelte";
+  import { drag } from "./lib/drag.svelte";
+  import Icon from "./lib/Icon.svelte";
+  import { iconOrDefault } from "./lib/icons";
+  import { mixer, UNASSIGNED } from "./lib/mixer.svelte";
 
-  let mixer = $state<MixerState | null>(null);
-  let error = $state("");
-  let levels = $state<LevelsPayload | null>(null);
-  let log = $state<string[]>([]);
+  const MASTER_COLOR = "#6b7cff";
 
-  function note(line: string) {
-    log = [`${new Date().toLocaleTimeString()}  ${line}`, ...log].slice(0, 30);
-  }
+  /** El Maestro escala todo: su medidor muestra el pico más alto. */
+  const masterLevel = $derived(
+    Math.max(mixer.levels.unassigned, ...Object.values(mixer.levels.channels)),
+  );
 
-  async function refresh() {
-    try {
-      mixer = await api.getState();
-      error = "";
-    } catch (e) {
-      error = String(e);
-    }
-  }
-
-  onMount(() => {
-    refresh();
-    const unlisten = [
-      events.onSessions((apps) => {
-        note(`sessions-changed (${apps.length} apps)`);
-        refresh();
-      }),
-      events.onDevices((d) => {
-        note(`devices-changed (${d.devices.length} salidas)`);
-        refresh();
-      }),
-      events.onLevels((l) => (levels = l)),
-    ];
-    return () => {
-      unlisten.forEach((p) => p.then((f) => f()));
-    };
+  // Cursor de "agarrando" en toda la ventana mientras se arrastra una app.
+  $effect(() => {
+    document.body.classList.toggle("dragging", drag.app !== null);
   });
 
-  const deviceName = (id: string | null) =>
-    id === null
-      ? "Predeterminado de Windows"
-      : (mixer?.devices.find((d) => d.id === id)?.name ?? "Desconectado");
+  onMount(() => {
+    void mixer.start();
+    return () => mixer.stop();
+  });
 </script>
 
-<main class="debug">
-  <header>
-    <h1>Mixer · diagnóstico del motor (fase 2)</h1>
-    <button onclick={refresh}>Actualizar</button>
-  </header>
-
-  {#if error}<p class="error">{error}</p>{/if}
-
-  {#if mixer}
-    {#each mixer.warnings as w}<p class="warn">{w}</p>{/each}
-    <p class="muted">
-      Maestro {Math.round(mixer.master.volume * 100)} %{mixer.master.muted ? " (silencio)" : ""} ·
-      salida por app: {mixer.policyAvailable ? "disponible" : "NO disponible"}
-    </p>
-
-    <section>
-      <h2>Canales</h2>
-      <table>
-        <tbody>
-          {#each mixer.channels as ch}
-            <tr>
-              <td style:color={ch.color}>{ch.name}</td>
-              <td class="muted">{ch.id}</td>
-              <td>{Math.round(ch.volume * 100)} %{ch.muted ? " 🔇" : ""}</td>
-              <td>{ch.connected ? deviceName(ch.deviceId) : "Desconectado"}</td>
-              <td class="meter"><span style:width="{(levels?.channels[ch.id] ?? 0) * 100}%"></span></td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </section>
-
-    <section>
-      <h2>Apps</h2>
-      <table>
-        <tbody>
-          {#each mixer.apps as app}
-            <tr class:off={!app.active}>
-              <td>{app.exe}</td>
-              <td>{app.channelId ?? "Sin asignar"}</td>
-              <td class="muted">{app.running ? (app.active ? "suena" : "abierta") : "cerrada"}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </section>
-
-    <section>
-      <h2>Salidas</h2>
-      <ul>
-        {#each mixer.devices as d}
-          <li>
-            {d.name}{d.id === mixer.defaultDeviceId ? " (predeterminada)" : ""}
-            <code>{d.id}</code>
-          </li>
+{#if mixer.data}
+  {@const data = mixer.data}
+  <div class="app">
+    {#if data.warnings.length > 0}
+      <div class="warnings">
+        {#each data.warnings as warning, i (i)}
+          <div class="warning" role="status">
+            <Icon name="warning" size={15} />
+            <span>{warning}</span>
+            <button type="button" aria-label="Cerrar aviso" onclick={() => mixer.dismissWarning(i)}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
         {/each}
-      </ul>
-    </section>
-  {/if}
+      </div>
+    {/if}
 
-  <section>
-    <h2>Eventos</h2>
-    <pre>{log.join("\n")}</pre>
-  </section>
-</main>
+    <main class="board">
+      <Column
+        title="Maestro"
+        icon="sliders"
+        color={MASTER_COLOR}
+        volume={data.master.volume}
+        muted={data.master.muted}
+        level={masterLevel}
+        zone={UNASSIGNED}
+        zoneTitle="Sin asignar"
+        apps={mixer.appsIn(null)}
+        onvolume={(v) => mixer.setMasterVolume(v)}
+        onmute={() => mixer.toggleMasterMute()}
+      >
+        {#snippet device()}
+          <div class="default-device" title="Salida predeterminada de Windows">
+            {mixer.defaultDeviceName() ?? "Sin salida predeterminada"}
+          </div>
+        {/snippet}
+      </Column>
+
+      {#each data.channels as channel (channel.id)}
+        <Column
+          title={channel.name}
+          icon={iconOrDefault(channel.icon)}
+          color={channel.color}
+          volume={channel.volume}
+          muted={channel.muted}
+          level={mixer.levels.channels[channel.id] ?? 0}
+          zone={channel.id}
+          zoneTitle="Aplicaciones"
+          apps={mixer.appsIn(channel.id)}
+          onvolume={(v) => mixer.setChannelVolume(channel.id, v)}
+          onmute={() => mixer.toggleChannelMute(channel.id)}
+        >
+          {#snippet device()}
+            <DeviceSelect {channel} />
+          {/snippet}
+        </Column>
+      {/each}
+    </main>
+  </div>
+{:else if mixer.loadError}
+  <p class="status">No se pudo cargar el mezclador: {mixer.loadError}</p>
+{:else}
+  <p class="status">Cargando…</p>
+{/if}
+
+<DragLayer />
+
+{#if mixer.error}
+  <div class="toast" role="alert">
+    <span>{mixer.error}</span>
+    <button type="button" aria-label="Cerrar" onclick={() => mixer.dismissError()}>
+      <Icon name="close" size={14} />
+    </button>
+  </div>
+{/if}
 
 <style>
-  .debug {
+  .app {
+    display: flex;
+    flex-direction: column;
     height: 100vh;
-    overflow: auto;
-    padding: 16px 20px;
-    user-select: text;
   }
-  header {
+
+  .board {
+    flex: 1;
+    display: flex;
+    gap: 12px;
+    min-height: 0;
+    padding: 16px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: #3a424d transparent;
+  }
+
+  .default-device {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-  }
-  h1 {
-    font-size: 16px;
-    margin: 0;
-  }
-  h2 {
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
+    height: 32px;
+    padding: 0 10px;
+    overflow: hidden;
+    border: 1px solid transparent;
     color: var(--text-secondary);
-    margin: 18px 0 6px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
-  table {
-    border-collapse: collapse;
+
+  .warnings {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 16px 0;
   }
-  td {
-    padding: 3px 14px 3px 0;
-  }
-  .muted,
-  .off td {
-    color: var(--text-secondary);
-  }
-  .warn {
-    color: #f5b03a;
-  }
-  .error {
-    color: #ff6b6b;
-  }
-  .meter {
-    width: 120px;
-  }
-  .meter span {
-    display: block;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--meter);
-  }
-  code {
-    color: var(--text-secondary);
-    font-size: 11px;
-    margin-left: 6px;
-  }
-  pre {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-  button {
-    background: var(--bg-column);
-    color: var(--text);
-    border: 1px solid #343b44;
+
+  .warning {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid #5c4a1f;
     border-radius: 6px;
-    padding: 4px 10px;
+    background: #2b2618;
+    color: #f6d58b;
+    font-size: 12.5px;
+  }
+
+  .warning span {
+    flex: 1;
+  }
+
+  button {
+    display: grid;
+    place-items: center;
+    padding: 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  button:hover {
+    background: rgb(255 255 255 / 0.08);
+  }
+
+  .status {
+    margin: 24px;
+    color: var(--text-secondary);
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 80vw;
+    padding: 8px 8px 8px 14px;
+    border: 1px solid #6b2a2d;
+    border-radius: 8px;
+    background: #2d1a1c;
+    color: #ffb3b5;
+    font-size: 13px;
+    transform: translateX(-50%);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.4);
   }
 </style>

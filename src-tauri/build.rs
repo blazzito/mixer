@@ -13,6 +13,7 @@ fn main() {
         "update_channel",
         "delete_channel",
         "reorder_channels",
+        "get_app_icon",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

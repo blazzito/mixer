@@ -21,8 +21,9 @@ use crate::audio::ComThread;
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
 use crate::audio::notify::{AudioEvent, EventSink};
 use crate::audio::policy::AudioPolicy;
-use crate::audio::process;
 use crate::audio::sessions::{AudioSession, DeviceSessions, SessionWatch};
+use crate::audio::{icons, process};
+use crate::encode;
 use crate::logs;
 use crate::state::{
     self, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded, Master, Settings,
@@ -104,6 +105,10 @@ pub enum Request {
     },
     SetLevelsEnabled {
         enabled: bool,
+    },
+    /// Ícono de una app como `data:image/png;base64,...` (o `null`).
+    GetAppIcon {
+        exe: String,
     },
 }
 
@@ -238,6 +243,8 @@ fn serve_unavailable(rx: &Receiver<Msg>) {
 #[serde(rename_all = "camelCase")]
 pub struct AppView {
     pub exe: String,
+    /// Nombre legible (descripción del .exe o el exe sin extensión).
+    pub name: String,
     pub channel_id: Option<String>,
     /// Tiene al menos una sesión de audio abierta.
     pub running: bool,
@@ -279,6 +286,15 @@ struct DevicesView<'a> {
 // Motor
 // ---------------------------------------------------------------------------
 
+/// Lo que se sabe del archivo de una app. Se lee una vez por exe.
+struct AppMeta {
+    /// Ruta del .exe, si se pudo leer de un proceso vivo.
+    path: Option<String>,
+    name: String,
+    /// `None` = aún no se pidió; `Some(None)` = no tiene ícono legible.
+    icon: Option<Option<String>>,
+}
+
 struct Tracked<'com> {
     session: AudioSession<'com>,
     _watch: Option<SessionWatch<'com>>,
@@ -307,6 +323,7 @@ struct Engine<'com, U: UiSink> {
     /// Sesiones vivas por id de instancia.
     sessions: HashMap<String, Tracked<'com>>,
     apps: Vec<AppView>,
+    app_meta: HashMap<String, AppMeta>,
     levels_enabled: bool,
     last_levels: Instant,
     dirty_since: Option<Instant>,
@@ -359,6 +376,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             hubs: Vec::new(),
             sessions: HashMap::new(),
             apps: Vec::new(),
+            app_meta: HashMap::new(),
             levels_enabled: false,
             last_levels: Instant::now(),
             dirty_since: None,
@@ -589,6 +607,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.levels_enabled = enabled;
                 return Ok(Value::Null);
             }
+            Request::GetAppIcon { exe } => {
+                let exe = state::normalize_exe(&exe)?;
+                return Ok(self.app_icon(&exe).map_or(Value::Null, Value::String));
+            }
         }
         self.mark_dirty();
         Ok(Value::Null)
@@ -798,27 +820,54 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     /// Recalcula la lista de apps y avisa a la interfaz si cambió.
     fn update_apps(&mut self) {
-        let mut apps: BTreeMap<String, AppView> = BTreeMap::new();
+        // (exe, pid de una sesión viva) para resolver nombres sin tomar
+        // prestado `self.sessions` a la vez que `self.app_meta`.
+        let mut seen: BTreeMap<String, (u32, bool)> = BTreeMap::new();
         for tracked in self.sessions.values() {
             let Some(exe) = &tracked.session.exe else {
                 continue;
             };
-            let app = apps.entry(exe.clone()).or_insert_with(|| AppView {
-                exe: exe.clone(),
-                channel_id: self.config.assignments.get(exe).cloned(),
-                running: true,
-                active: false,
-            });
-            app.active |= tracked.session.is_active();
+            let entry = seen
+                .entry(exe.clone())
+                .or_insert((tracked.session.pid, false));
+            entry.1 |= tracked.session.is_active();
+        }
+
+        let mut apps: BTreeMap<String, AppView> = BTreeMap::new();
+        for (exe, (pid, active)) in seen {
+            let name = self.app_name(&exe, Some(pid));
+            let channel_id = self.config.assignments.get(&exe).cloned();
+            apps.insert(
+                exe.clone(),
+                AppView {
+                    exe,
+                    name,
+                    channel_id,
+                    running: true,
+                    active,
+                },
+            );
         }
         // Las apps asignadas que no están abiertas también se muestran (apagadas).
-        for (exe, channel) in &self.config.assignments {
-            apps.entry(exe.clone()).or_insert_with(|| AppView {
-                exe: exe.clone(),
-                channel_id: Some(channel.clone()),
-                running: false,
-                active: false,
-            });
+        let assigned: Vec<(String, String)> = self
+            .config
+            .assignments
+            .iter()
+            .filter(|(exe, _)| !apps.contains_key(*exe))
+            .map(|(exe, channel)| (exe.clone(), channel.clone()))
+            .collect();
+        for (exe, channel) in assigned {
+            let name = self.app_name(&exe, None);
+            apps.insert(
+                exe.clone(),
+                AppView {
+                    exe,
+                    name,
+                    channel_id: Some(channel),
+                    running: false,
+                    active: false,
+                },
+            );
         }
         let apps: Vec<AppView> = apps.into_values().collect();
         if apps != self.apps {
@@ -828,6 +877,47 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 serde_json::to_value(&self.apps).unwrap_or(Value::Null),
             );
         }
+    }
+
+    /// Nombre legible de una app. Con un `pid` vivo se lee del .exe (una vez).
+    fn app_name(&mut self, exe: &str, pid: Option<u32>) -> String {
+        if let Some(meta) = self.app_meta.get(exe)
+            && (meta.path.is_some() || pid.is_none())
+        {
+            return meta.name.clone();
+        }
+        // La ruta solo vale si sigue siendo el mismo exe (el PID pudo reutilizarse).
+        let path = pid
+            .and_then(process::exe_path)
+            .filter(|path| process::file_name_lower(path).as_deref() == Some(exe));
+        let name = path
+            .as_deref()
+            .and_then(icons::display_name)
+            .unwrap_or_else(|| fallback_name(exe));
+        self.app_meta.insert(
+            exe.to_string(),
+            AppMeta {
+                path,
+                name: name.clone(),
+                icon: None,
+            },
+        );
+        name
+    }
+
+    /// Ícono como data URL. Se calcula la primera vez que se pide y se guarda.
+    fn app_icon(&mut self, exe: &str) -> Option<String> {
+        let meta = self.app_meta.get_mut(exe)?;
+        if let Some(icon) = &meta.icon {
+            return icon.clone();
+        }
+        // Sin ruta todavía (la app no ha sonado en esta sesión): no se guarda
+        // el resultado, así se reintenta cuando aparezca.
+        let path = meta.path.as_deref()?;
+        let icon = icons::icon_png(path)
+            .map(|(_, _, png)| format!("data:image/png;base64,{}", encode::base64(&png)));
+        meta.icon = Some(icon.clone());
+        icon
     }
 
     /// Nivel pico por canal (máximo de sus apps) y de las apps sin asignar.
@@ -881,5 +971,27 @@ impl<'com, U: UiSink> Engine<'com, U> {
             warnings: &self.warnings,
         };
         serde_json::to_value(view).unwrap_or(Value::Null)
+    }
+}
+
+/// "spotify.exe" -> "Spotify".
+fn fallback_name(exe: &str) -> String {
+    let stem = exe.strip_suffix(".exe").unwrap_or(exe);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => exe.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_name;
+
+    #[test]
+    fn nombre_de_respaldo() {
+        assert_eq!(fallback_name("spotify.exe"), "Spotify");
+        assert_eq!(fallback_name("ñandú.exe"), "Ñandú");
+        assert_eq!(fallback_name(".exe"), ".exe");
     }
 }

@@ -15,6 +15,7 @@
     "allow-create-channel",
     "allow-update-channel",
     "allow-delete-channel",
-    "allow-reorder-channels"
+    "allow-reorder-channels",
+    "allow-get-app-icon"
   ]
 }

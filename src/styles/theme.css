@@ -32,3 +32,8 @@ body {
   background: var(--bg-window);
   user-select: none;
 }
+
+body.dragging,
+body.dragging * {
+  cursor: grabbing !important;
+}

@@ -9,6 +9,7 @@
 mod com;
 pub mod devices;
 mod error;
+pub mod icons;
 pub mod notify;
 pub mod policy;
 pub mod process;

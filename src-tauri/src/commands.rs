@@ -21,6 +21,7 @@ pub const NAMES: &[&str] = &[
     "update_channel",
     "delete_channel",
     "reorder_channels",
+    "get_app_icon",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -95,6 +96,12 @@ pub async fn delete_channel(engine: State<'_, EngineHandle>, id: String) -> Repl
 #[tauri::command]
 pub async fn reorder_channels(engine: State<'_, EngineHandle>, ids: Vec<String>) -> Reply {
     call(engine, Request::ReorderChannels { ids }).await
+}
+
+/// Ícono de una app (data URL PNG) o `null`. Se pide al dibujar cada app.
+#[tauri::command]
+pub async fn get_app_icon(engine: State<'_, EngineHandle>, exe: String) -> Reply {
+    call(engine, Request::GetAppIcon { exe }).await
 }
 
 #[cfg(test)]

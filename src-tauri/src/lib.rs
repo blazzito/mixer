@@ -10,6 +10,7 @@
 #[allow(unsafe_code)]
 pub mod audio;
 pub mod commands;
+pub mod encode;
 pub mod engine;
 pub mod logs;
 pub mod state;
@@ -58,6 +59,7 @@ pub fn run() -> Result<(), String> {
             commands::update_channel,
             commands::delete_channel,
             commands::reorder_channels,
+            commands::get_app_icon,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
