@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de la ventana principal. Solo lo que se usa: se amplía fase a fase con los comandos propios y los plugins aprobados.",
+  "windows": ["main"],
+  "permissions": []
+}
