@@ -1,0 +1,417 @@
+<script lang="ts">
+  // Editor de un canal: nombre, color, ícono y eliminar. Los cambios se
+  // aplican al momento (Rust valida cada uno).
+  import { untrack } from "svelte";
+  import type { Channel } from "./api";
+  import Icon from "./Icon.svelte";
+  import { CHANNEL_ICONS, ICON_LABELS, iconOrDefault } from "./icons";
+  import { MAX_CHANNEL_NAME, mixer, PALETTE } from "./mixer.svelte";
+
+  let { channel, onclose }: { channel: Channel; onclose: () => void } = $props();
+
+  const CONFIRM_MS = 4000;
+
+  let dialog: HTMLDialogElement | undefined = $state();
+  let input: HTMLInputElement | undefined = $state();
+  // Se edita una copia del nombre: solo se manda si es válido.
+  let name = $state(untrack(() => channel.name));
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  let confirming = $state(false);
+  /** El clic empezó en el fondo. Si empezó dentro (p. ej. seleccionando el
+   * nombre con el mouse) y se suelta fuera, no hay que cerrar. */
+  let pressedBackdrop = false;
+
+  const trimmed = $derived(name.trim());
+  // Mismas reglas que Rust: 1..=32 caracteres, sin caracteres de control.
+  const nameValid = $derived(
+    trimmed.length > 0 &&
+      [...trimmed].length <= MAX_CHANNEL_NAME &&
+      !/\p{Cc}/u.test(trimmed),
+  );
+  const apps = $derived(mixer.appsIn(channel.id).length);
+
+  // Al abrir: el foco va al nombre, ya seleccionado para reescribirlo.
+  $effect(() => {
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    input?.focus();
+    input?.select();
+  });
+
+  // Si el nombre cambia desde fuera (p. ej. Rust rechazó uno y se recargó el
+  // estado), se refleja aquí mientras no se esté escribiendo.
+  $effect(() => {
+    const current = channel.name;
+    if (untrack(() => document.activeElement !== input)) name = current;
+  });
+
+  $effect(() => () => clearTimeout(confirmTimer));
+
+  function saveName(): void {
+    if (nameValid && trimmed !== channel.name) {
+      mixer.updateChannel(channel.id, { name: trimmed });
+    }
+  }
+
+  function close(): void {
+    saveName();
+    // close() devuelve el foco a quien abrió el editor (el engranaje).
+    dialog?.close();
+    onclose();
+  }
+
+  function remove(): void {
+    if (!confirming) {
+      confirming = true;
+      // Si no se confirma pronto, se desarma.
+      confirmTimer = setTimeout(() => (confirming = false), CONFIRM_MS);
+      return;
+    }
+    clearTimeout(confirmTimer);
+    dialog?.close();
+    mixer.deleteChannel(channel.id);
+    onclose();
+  }
+</script>
+
+<dialog
+  bind:this={dialog}
+  style:--color={channel.color}
+  aria-labelledby="editor-title"
+  oncancel={(e) => {
+    e.preventDefault();
+    close();
+  }}
+  onpointerdown={(e) => (pressedBackdrop = e.target === dialog)}
+  onclick={(e) => {
+    // Clic en el fondo (fuera de la tarjeta) = cerrar.
+    if (pressedBackdrop && e.target === dialog) close();
+    pressedBackdrop = false;
+  }}
+>
+  <div class="card">
+    <header>
+      <span class="badge"><Icon name={iconOrDefault(channel.icon)} size={16} /></span>
+      <h2 id="editor-title">Editar canal</h2>
+      <button type="button" class="ghost" aria-label="Cerrar" onclick={close}>
+        <Icon name="close" size={16} />
+      </button>
+    </header>
+
+    <label class="field">
+      <span>Nombre</span>
+      <input
+        type="text"
+        bind:this={input}
+        bind:value={name}
+        spellcheck="false"
+        autocomplete="off"
+        class:invalid={!nameValid}
+        onblur={saveName}
+        onkeydown={(e) => {
+          if (e.key === "Enter") saveName();
+        }}
+      />
+      {#if !nameValid}
+        <small>Escribe un nombre (máximo {MAX_CHANNEL_NAME} caracteres).</small>
+      {/if}
+    </label>
+
+    <fieldset>
+      <legend>Color</legend>
+      <div class="swatches">
+        {#each PALETTE as color (color)}
+          <button
+            type="button"
+            class="swatch"
+            class:selected={channel.color === color}
+            style:--swatch={color}
+            aria-label="Color {color}"
+            aria-pressed={channel.color === color}
+            onclick={() => mixer.updateChannel(channel.id, { color })}
+          ></button>
+        {/each}
+        <label class="swatch custom" title="Otro color" class:selected={!PALETTE.some((c) => c === channel.color)}>
+          <input
+            type="color"
+            value={channel.color}
+            aria-label="Otro color"
+            oninput={(e) => mixer.updateChannel(channel.id, { color: e.currentTarget.value })}
+          />
+          <Icon name="plus" size={14} />
+        </label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Ícono</legend>
+      <div class="icons">
+        {#each CHANNEL_ICONS as icon (icon)}
+          <button
+            type="button"
+            class="icon"
+            class:selected={channel.icon === icon}
+            aria-label={ICON_LABELS[icon]}
+            aria-pressed={channel.icon === icon}
+            title={ICON_LABELS[icon]}
+            onclick={() => mixer.updateChannel(channel.id, { icon })}
+          >
+            <Icon name={icon} size={18} />
+          </button>
+        {/each}
+      </div>
+    </fieldset>
+
+    <footer>
+      <button type="button" class="delete" class:confirming onclick={remove}>
+        <Icon name="trash" size={15} />
+        {#if confirming}
+          ¿Eliminar? Clic otra vez
+        {:else}
+          Eliminar canal
+        {/if}
+      </button>
+      {#if confirming && apps > 0}
+        <span class="hint">{apps === 1 ? "Su app vuelve" : `Sus ${apps} apps vuelven`} a "Sin asignar".</span>
+      {/if}
+      <button type="button" class="done" onclick={close}>Listo</button>
+    </footer>
+  </div>
+</dialog>
+
+<style>
+  dialog {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+  }
+
+  dialog::backdrop {
+    background: rgb(10 12 15 / 0.6);
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 340px;
+    padding: 16px;
+    border: 1px solid #323a44;
+    border-top: 3px solid var(--color);
+    border-radius: 10px;
+    background: var(--bg-column);
+    box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .badge {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--color) 18%, transparent);
+    color: var(--color);
+  }
+
+  h2 {
+    flex: 1;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .field,
+  fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+
+  .field > span,
+  legend {
+    padding: 0;
+    margin-bottom: 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  input[type="text"] {
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid #323a44;
+    border-radius: 6px;
+    background: var(--bg-header);
+    color: var(--text);
+    font: inherit;
+    user-select: text;
+  }
+
+  input[type="text"]:focus {
+    border-color: var(--color);
+    outline: none;
+  }
+
+  input.invalid {
+    border-color: #e5484d;
+  }
+
+  small {
+    color: #ff8589;
+    font-size: 11.5px;
+  }
+
+  .swatches,
+  .icons {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 8px;
+  }
+
+  .icons {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  button {
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .swatch {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    background: var(--swatch);
+    background-clip: padding-box;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .swatch.selected {
+    box-shadow:
+      0 0 0 2px var(--bg-column),
+      0 0 0 4px var(--text);
+  }
+
+  .custom {
+    border: 1px dashed #4a5360;
+    background: transparent;
+  }
+
+  .custom.selected {
+    border-style: solid;
+    background: var(--color);
+    color: #111;
+  }
+
+  .custom input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .icon {
+    display: grid;
+    place-items: center;
+    height: 36px;
+    border: 1px solid #323a44;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .icon:hover {
+    color: var(--text);
+    border-color: #46505c;
+  }
+
+  .icon.selected {
+    border-color: var(--color);
+    background: color-mix(in srgb, var(--color) 16%, transparent);
+    color: var(--color);
+  }
+
+  button:focus-visible,
+  .custom:focus-within {
+    outline: 2px solid var(--color);
+    outline-offset: 2px;
+  }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 4px;
+  }
+
+  .delete {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid #4a2a2d;
+    border-radius: 6px;
+    background: transparent;
+    color: #ff8589;
+  }
+
+  .delete:hover,
+  .delete.confirming {
+    border-color: #e5484d;
+    background: color-mix(in srgb, #e5484d 18%, transparent);
+  }
+
+  .hint {
+    order: 3;
+    width: 100%;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+  }
+
+  .done {
+    margin-left: auto;
+    height: 32px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 6px;
+    background: var(--color);
+    color: #111;
+    font-weight: 600;
+  }
+
+  .ghost {
+    display: grid;
+    place-items: center;
+    padding: 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .ghost:hover {
+    background: rgb(255 255 255 / 0.08);
+    color: var(--text);
+  }
+</style>

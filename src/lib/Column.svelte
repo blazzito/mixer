@@ -8,6 +8,7 @@
   import { drag, DROP_MS } from "./drag.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
+  import { reorder } from "./reorder.svelte";
   import VSlider from "./VSlider.svelte";
 
   let {
@@ -23,6 +24,8 @@
     device,
     onvolume,
     onmute,
+    channelId,
+    onedit,
   }: {
     title: string;
     icon: IconName;
@@ -37,16 +40,49 @@
     device: Snippet;
     onvolume: (value: number) => void;
     onmute: () => void;
+    /** Solo en los canales (no en Maestro): permite reordenar y editar. */
+    channelId?: string;
+    onedit?: () => void;
   } = $props();
 
   const target = $derived(drag.app !== null && drag.over === zone);
   const percent = $derived(Math.round(volume * 100));
+  const moving = $derived(channelId !== undefined && reorder.id === channelId);
 </script>
 
-<section class="column" class:muted style:--color={color} aria-label={title}>
-  <header>
+<section
+  class="column"
+  class:muted
+  class:moving
+  style:--color={color}
+  aria-label={title}
+  data-channel={channelId}
+>
+  <!-- Arrastrar la cabecera reordena los canales (con el mouse). -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <header
+    class:movable={channelId !== undefined}
+    title={channelId !== undefined ? "Arrastra para reordenar" : undefined}
+    onpointerdown={channelId !== undefined
+      ? (e) => reorder.press(e, channelId)
+      : undefined}
+  >
+    {#if channelId !== undefined}
+      <span class="grip" aria-hidden="true"></span>
+    {/if}
     <Icon name={icon} size={16} />
     <h2>{title}</h2>
+    {#if onedit}
+      <button
+        type="button"
+        class="gear"
+        aria-label="Editar {title}"
+        title="Editar canal"
+        onclick={onedit}
+      >
+        <Icon name="gear" size={16} />
+      </button>
+    {/if}
   </header>
 
   <div class="device">{@render device()}</div>
@@ -87,6 +123,7 @@
 <style>
   .column {
     flex: 0 0 208px;
+    height: 100%;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -118,6 +155,60 @@
     padding: 0 14px;
     background: var(--bg-header);
     color: var(--color);
+  }
+
+  .movable {
+    position: relative;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  /* Barrita de puntos (3 x 2) arriba al centro: "se puede arrastrar". */
+  .grip {
+    position: absolute;
+    top: 3px;
+    left: 50%;
+    width: 21px;
+    height: 10px;
+    transform: translateX(-50%);
+    background-image: radial-gradient(circle, var(--text-secondary) 1.2px, transparent 1.6px);
+    background-size: 7px 5px;
+    opacity: 0.55;
+    transition: opacity 120ms;
+  }
+
+  .movable:hover .grip,
+  .moving .grip {
+    opacity: 1;
+  }
+
+  .moving {
+    box-shadow:
+      0 0 0 2px var(--color),
+      0 10px 28px rgb(0 0 0 / 0.45);
+  }
+
+  .gear {
+    display: grid;
+    place-items: center;
+    margin-left: auto;
+    margin-right: -6px;
+    padding: 5px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .gear:hover {
+    background: rgb(255 255 255 / 0.08);
+    color: var(--text);
+  }
+
+  .gear:focus-visible {
+    outline: 2px solid var(--color);
+    outline-offset: 1px;
   }
 
   h2 {

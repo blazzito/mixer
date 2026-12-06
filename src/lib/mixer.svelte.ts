@@ -4,12 +4,41 @@
 // se muestra el error y se vuelve a pedir el estado completo.
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, events, type AppInfo, type Channel, type Device, type MixerState } from "./api";
+import {
+  api,
+  events,
+  type AppInfo,
+  type Channel,
+  type ChannelPatch,
+  type Device,
+  type MixerState,
+} from "./api";
+import { CHANNEL_ICONS } from "./icons";
 
 /** Zona "Sin asignar" de la columna Maestro (no choca con ids de canal). */
 export const UNASSIGNED = ":sin-asignar";
 
 const ERROR_VISIBLE_MS = 5000;
+
+/** Igual que en Rust (state.rs). */
+export const MAX_CHANNELS = 12;
+export const MAX_CHANNEL_NAME = 32;
+
+/** Colores que se ofrecen al crear o editar un canal. */
+export const PALETTE = [
+  "#2dd4a8",
+  "#3aa8f5",
+  "#f0478f",
+  "#f5a524",
+  "#a78bfa",
+  "#f97316",
+  "#22c55e",
+  "#eab308",
+  "#ef4444",
+  "#06b6d4",
+  "#ec4899",
+  "#84cc16",
+] as const;
 
 type Call = () => Promise<unknown>;
 
@@ -38,6 +67,8 @@ class Mixer {
   #resyncWanted = false;
   #stateSeq = 0;
   #dismissed = new Set<string>();
+  #chain: Promise<void> = Promise.resolve();
+  #busy = 0;
 
   async start(): Promise<void> {
     try {
@@ -70,14 +101,17 @@ class Mixer {
 
   appsIn(channelId: string | null): AppInfo[] {
     return (this.data?.apps ?? []).filter(
-      (app) => app.channelId === channelId && (channelId !== null || app.running),
+      (app) =>
+        app.channelId === channelId && (channelId !== null || app.running),
     );
   }
 
   /** El dispositivo guardado del canal, si sigue conectado. */
   deviceOf(channel: Channel): Device | undefined {
     const id = channel.deviceId?.toLowerCase();
-    return id === undefined ? undefined : this.data?.devices.find((d) => d.id.toLowerCase() === id);
+    return id === undefined
+      ? undefined
+      : this.data?.devices.find((d) => d.id.toLowerCase() === id);
   }
 
   isDisconnected(channel: Channel): boolean {
@@ -86,7 +120,9 @@ class Mixer {
 
   defaultDeviceName(): string | null {
     const id = this.data?.defaultDeviceId?.toLowerCase();
-    return this.data?.devices.find((d) => d.id.toLowerCase() === id)?.name ?? null;
+    return (
+      this.data?.devices.find((d) => d.id.toLowerCase() === id)?.name ?? null
+    );
   }
 
   // --- Acciones --------------------------------------------------------------
@@ -107,22 +143,27 @@ class Mixer {
     const channel = this.#channel(id);
     if (!channel) return;
     channel.volume = volume;
-    this.#send(`volume:${id}`, () => api.setChannelVolume(id, this.#channel(id)?.volume ?? volume));
+    this.#send(`volume:${id}`, () =>
+      this.#ifChannel(id, (c) => api.setChannelVolume(id, c.volume)),
+    );
   }
 
   toggleChannelMute(id: string): void {
     const channel = this.#channel(id);
     if (!channel) return;
     channel.muted = !channel.muted;
-    const muted = channel.muted;
-    this.#send(`mute:${id}`, () => api.setChannelMute(id, this.#channel(id)?.muted ?? muted));
+    this.#send(`mute:${id}`, () =>
+      this.#ifChannel(id, (c) => api.setChannelMute(id, c.muted)),
+    );
   }
 
   setChannelDevice(id: string, deviceId: string | null): void {
     const channel = this.#channel(id);
     if (!channel) return;
     channel.deviceId = deviceId;
-    this.#send(`device:${id}`, () => api.setChannelDevice(id, deviceId));
+    this.#send(`device:${id}`, () =>
+      this.#ifChannel(id, () => api.setChannelDevice(id, deviceId)),
+    );
   }
 
   /** Mueve una app a un canal (o a "Sin asignar" con `null`). Devuelve
@@ -134,6 +175,89 @@ class Mixer {
     this.#pendingAssign.set(exe, channelId);
     this.#send(`assign:${exe}`, () => api.assignApp(exe, channelId));
     return true;
+  }
+
+  // --- Canales ---------------------------------------------------------------
+
+  /** Hay una creación en curso ("+ Añadir" se desactiva mientras tanto). */
+  creating = $state(false);
+
+  canAddChannel(): boolean {
+    return (this.data?.channels.length ?? MAX_CHANNELS) < MAX_CHANNELS;
+  }
+
+  /** Crea un canal con nombre, color e ícono libres. Devuelve su id. */
+  async createChannel(): Promise<string | null> {
+    const channels = this.data?.channels ?? [];
+    const names = new Set(channels.map((c) => c.name.toLowerCase()));
+    let n = channels.length + 1;
+    while (names.has(`canal ${n}`)) n++;
+    const color =
+      PALETTE.find((c) => !channels.some((ch) => ch.color === c)) ?? PALETTE[0];
+    const icon =
+      CHANNEL_ICONS.find((i) => !channels.some((ch) => ch.icon === i)) ??
+      CHANNEL_ICONS[0];
+    if (this.creating || !this.canAddChannel()) return null;
+    this.creating = true;
+    try {
+      // Se añade dentro de la cola: un reordenamiento posterior ya lo incluye.
+      return await this.#serial(async () => {
+        const created = await api.createChannel(`Canal ${n}`, icon, color);
+        if (!this.#channel(created.id)) {
+          this.data?.channels.push({ ...created, connected: true });
+        }
+        return created.id;
+      });
+    } catch (e) {
+      this.#fail(e);
+      return null;
+    } finally {
+      this.creating = false;
+    }
+  }
+
+  updateChannel(id: string, patch: ChannelPatch): void {
+    const channel = this.#channel(id);
+    if (!channel) return;
+    Object.assign(channel, patch);
+    // Clave por campo: cambiar el color no espera a que termine el nombre.
+    for (const field of Object.keys(patch) as (keyof ChannelPatch)[]) {
+      this.#send(`${field}:${id}`, () =>
+        this.#ifChannel(id, (c) => api.updateChannel(id, { [field]: c[field] })),
+      );
+    }
+  }
+
+  /** Borra el canal; sus apps vuelven a "Sin asignar" (y al predeterminado). */
+  deleteChannel(id: string): void {
+    if (!this.data) return;
+    this.data.channels = this.data.channels.filter((c) => c.id !== id);
+    this.data.apps = this.data.apps.filter(
+      (a) => a.channelId !== id || a.running,
+    );
+    for (const app of this.data.apps) {
+      if (app.channelId === id) app.channelId = null;
+    }
+    this.#serial(() => api.deleteChannel(id)).catch((e) => this.#fail(e));
+  }
+
+  /** Cambia el orden solo en pantalla (mientras se arrastra una columna). */
+  previewOrder(ids: string[]): void {
+    if (!this.data) return;
+    const byId = new Map(this.data.channels.map((c) => [c.id, c]));
+    const ordered = ids
+      .map((id) => byId.get(id))
+      .filter((c) => c !== undefined);
+    if (ordered.length === this.data.channels.length)
+      this.data.channels = ordered;
+  }
+
+  /** Guarda el orden actual de la pantalla. */
+  commitOrder(): void {
+    // El orden se lee al ejecutarse, tras las creaciones/borrados pendientes.
+    this.#serial(() =>
+      api.reorderChannels(this.data?.channels.map((c) => c.id) ?? []),
+    ).catch((e) => this.#fail(e));
   }
 
   /** Pide el ícono de una app una vez. Si no hay y la app está cerrada, se
@@ -169,10 +293,42 @@ class Mixer {
     return this.data?.channels.find((c) => c.id === id);
   }
 
+  /** Llama solo si el canal sigue existiendo (pudo borrarse con la llamada en cola). */
+  #ifChannel(id: string, call: (channel: Channel) => Promise<unknown>): Promise<unknown> {
+    const channel = this.#channel(id);
+    return channel ? call(channel) : Promise.resolve();
+  }
+
+  /** Crear, borrar y reordenar canales van en fila, uno tras otro: así Rust
+   * siempre recibe un orden que coincide con sus canales. */
+  #serial<T>(call: () => Promise<T>): Promise<T> {
+    this.#busy++;
+    const run = this.#chain.then(call);
+    this.#chain = run
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        this.#busy--;
+        this.#maybeResync();
+      });
+    return run;
+  }
+
+  #maybeResync(): void {
+    if (this.#resyncWanted && this.#slots.size === 0 && this.#busy === 0) {
+      this.#resyncWanted = false;
+      this.#loadState().catch(() => {});
+    }
+  }
+
   #sendMaster(): void {
     this.#send("master", () => {
       const master = this.data?.master;
-      return master ? api.setMaster(master.volume, master.muted) : Promise.resolve();
+      return master
+        ? api.setMaster(master.volume, master.muted)
+        : Promise.resolve();
     });
   }
 
@@ -198,11 +354,9 @@ class Mixer {
         current = mine.next;
       }
       this.#slots.delete(key);
-      if (key.startsWith("assign:")) this.#pendingAssign.delete(key.slice("assign:".length));
-      if (this.#slots.size === 0 && this.#resyncWanted) {
-        this.#resyncWanted = false;
-        this.#loadState().catch(() => {});
-      }
+      if (key.startsWith("assign:"))
+        this.#pendingAssign.delete(key.slice("assign:".length));
+      this.#maybeResync();
     })();
   }
 
@@ -231,6 +385,8 @@ class Mixer {
     // Volver al estado real de Rust cuando termine lo que está en curso
     // (`#send` lo hace al vaciarse la cola; esta llamada aún ocupa su clave).
     this.#resyncWanted = true;
+    // Si ya no queda nada en curso (p. ej. falló una creación), ahora mismo.
+    queueMicrotask(() => this.#maybeResync());
   }
 }
 

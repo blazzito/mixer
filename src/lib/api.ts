@@ -68,15 +68,20 @@ export interface ChannelPatch {
 
 export const api = {
   getState: () => invoke<MixerState>("get_state"),
-  setMaster: (volume: number, muted: boolean) => invoke("set_master", { volume, muted }),
-  setChannelVolume: (id: string, volume: number) => invoke("set_channel_volume", { id, volume }),
-  setChannelMute: (id: string, muted: boolean) => invoke("set_channel_mute", { id, muted }),
+  setMaster: (volume: number, muted: boolean) =>
+    invoke("set_master", { volume, muted }),
+  setChannelVolume: (id: string, volume: number) =>
+    invoke("set_channel_volume", { id, volume }),
+  setChannelMute: (id: string, muted: boolean) =>
+    invoke("set_channel_mute", { id, muted }),
   setChannelDevice: (id: string, deviceId: string | null) =>
     invoke("set_channel_device", { id, deviceId }),
-  assignApp: (exe: string, channelId: string | null) => invoke("assign_app", { exe, channelId }),
+  assignApp: (exe: string, channelId: string | null) =>
+    invoke("assign_app", { exe, channelId }),
   createChannel: (name: string, icon: string, color: string) =>
     invoke<Omit<Channel, "connected">>("create_channel", { name, icon, color }),
-  updateChannel: (id: string, patch: ChannelPatch) => invoke("update_channel", { id, patch }),
+  updateChannel: (id: string, patch: ChannelPatch) =>
+    invoke("update_channel", { id, patch }),
   deleteChannel: (id: string) => invoke("delete_channel", { id }),
   reorderChannels: (ids: string[]) => invoke("reorder_channels", { ids }),
   /** Ícono como `data:image/png;base64,...`, o null si no se pudo leer. */
