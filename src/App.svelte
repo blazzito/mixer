@@ -3,11 +3,15 @@
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import ChannelEditor from "./lib/ChannelEditor.svelte";
+  import NotesDialog from "./lib/NotesDialog.svelte";
   import ResetDialog from "./lib/ResetDialog.svelte";
+  import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import TitleBar from "./lib/TitleBar.svelte";
   import UpdateDialog from "./lib/UpdateDialog.svelte";
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
+  import { api } from "./lib/api";
   import { drag } from "./lib/drag.svelte";
   import Icon from "./lib/Icon.svelte";
   import { iconOrDefault } from "./lib/icons";
@@ -47,16 +51,27 @@
     Math.max(mixer.levels.unassigned, ...Object.values(mixer.levels.channels)),
   );
 
+  // Tema elegido en la configuración (los colores están en theme.css).
+  $effect(() => {
+    document.documentElement.dataset.theme = mixer.data?.settings.theme ?? "dark";
+  });
+
   // Cursor de "agarrando" en toda la ventana mientras se arrastra una app.
   $effect(() => {
     document.body.classList.toggle("dragging", drag.app !== null || reorder.id !== null);
   });
 
   onMount(() => {
-    void mixer.start();
+    // Rust muestra la ventana cuando ya está pintada con su tema (sin
+    // destello oscuro en el tema claro), aunque la carga falle.
+    void mixer.start().finally(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => void api.windowReady()));
+    });
     return () => mixer.stop();
   });
 </script>
+
+<TitleBar />
 
 {#if mixer.data}
   {@const data = mixer.data}
@@ -148,16 +163,27 @@
         </div>
       {/each}
 
-      <button
-        type="button"
-        class="add"
-        disabled={!mixer.canAddChannel() || mixer.creating}
-        title={mixer.canAddChannel() ? "Añadir canal" : `Máximo ${MAX_CHANNELS} canales`}
-        onclick={addChannel}
-      >
-        <Icon name="plus" size={18} />
-        <span class="add-label">Añadir canal</span>
-      </button>
+      <div class="rail">
+        <button
+          type="button"
+          class="add"
+          disabled={!mixer.canAddChannel() || mixer.creating}
+          title={mixer.canAddChannel() ? "Añadir canal" : `Máximo ${MAX_CHANNELS} canales`}
+          onclick={addChannel}
+        >
+          <Icon name="plus" size={18} />
+          <span class="add-label">Añadir canal</span>
+        </button>
+        <button
+          type="button"
+          class="settings"
+          title="Configuración"
+          aria-label="Configuración"
+          onclick={() => (mixer.settingsOpen = true)}
+        >
+          <Icon name="gear" size={18} />
+        </button>
+      </div>
     </main>
 
     {#if editingChannel}
@@ -166,8 +192,16 @@
       {/key}
     {/if}
 
+    {#if mixer.settingsOpen}
+      <SettingsDialog />
+    {/if}
+
     {#if mixer.confirmingReset}
       <ResetDialog />
+    {/if}
+
+    {#if data.updateNotes}
+      <NotesDialog notes={data.updateNotes} />
     {/if}
   </div>
 {:else if mixer.loadError}
@@ -191,10 +225,11 @@
 <UpdateDialog />
 
 <style>
+  /* Debajo de la barra de título propia. */
   .app {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: calc(100vh - var(--titlebar-h));
   }
 
   .board {
@@ -216,19 +251,49 @@
     max-width: 260px;
   }
 
+  /* Franja de la derecha: "Añadir canal" arriba y la configuración abajo. */
+  .rail {
+    flex: 0 0 48px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .settings {
+    flex: 0 0 48px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-column);
+    background: var(--bg-column);
+    color: var(--text-secondary);
+    transition:
+      color 120ms,
+      border-color 120ms;
+  }
+
+  .settings:hover {
+    border-color: var(--border-hover);
+    background: var(--bg-column);
+    color: var(--text);
+  }
+
+  .settings:focus-visible {
+    outline: 2px solid var(--master);
+    outline-offset: 2px;
+  }
+
   /* Columna "Añadir": discreta; al pasar el mouse se ilumina y dice qué hace. */
   .add {
-    flex: 0 0 48px;
+    flex: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: var(--space-3);
     padding: 0;
-    border: 1px dashed rgb(255 255 255 / 0.08);
+    border: 1px dashed var(--overlay-2);
     border-radius: var(--radius-column);
     background: transparent;
-    color: rgb(255 255 255 / 0.3);
+    color: var(--overlay-4);
     font: inherit;
     font-size: 11px;
     cursor: pointer;
@@ -336,7 +401,7 @@
   }
 
   button:hover {
-    background: rgb(255 255 255 / 0.08);
+    background: var(--overlay-2);
   }
 
   .status {
@@ -360,6 +425,6 @@
     color: var(--danger-text);
     font-size: 13px;
     transform: translateX(-50%);
-    box-shadow: 0 6px 18px rgb(0 0 0 / 0.4);
+    box-shadow: 0 6px 18px var(--shadow-strong);
   }
 </style>

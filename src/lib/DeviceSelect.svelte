@@ -247,7 +247,7 @@
     border-radius: 8px;
     background: var(--bg-column);
     color: var(--text);
-    box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+    box-shadow: 0 10px 28px var(--shadow-strong);
     outline: none;
   }
 
@@ -274,17 +274,17 @@
 
   .item:hover,
   .item:focus-visible {
-    background: rgb(255 255 255 / 0.06);
+    background: var(--overlay-1);
     outline: none;
   }
 
   .item[aria-checked="true"] {
-    color: #fff;
+    color: var(--text-strong);
   }
 
   .check {
     display: flex;
-    color: var(--color, var(--master));
+    color: color-mix(in srgb, var(--color, var(--master)) var(--accent-text-mix), #000);
   }
 
   .separator {

@@ -13,6 +13,7 @@ import {
   type ChannelPatch,
   type Device,
   type MixerState,
+  type Settings,
 } from "./api";
 import { CHANNEL_ICONS } from "./icons";
 
@@ -43,6 +44,13 @@ export const PALETTE = [
 
 type Call = () => Promise<unknown>;
 
+/** Los valores de `from` para las claves que trae `keys`. */
+function pick<T extends object>(from: T, keys: Partial<T>): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(keys) as (keyof T)[]) out[key] = from[key];
+  return out;
+}
+
 class Mixer {
   data = $state<MixerState | null>(null);
   /** Nivel pico (0..1) por id de canal y de las apps sin asignar. */
@@ -71,6 +79,7 @@ class Mixer {
    * curso (si no, pisaría lo que el usuario está moviendo). */
   #resyncWanted = false;
   #stateSeq = 0;
+  #settingsSeq = 0;
   #dismissed = new Set<string>();
   #chain: Promise<void> = Promise.resolve();
   #busy = 0;
@@ -97,6 +106,12 @@ class Mixer {
         }),
         events.onConfirmReset(() => {
           this.confirmingReset = true;
+        }),
+        events.onSettings((settings) => {
+          if (this.data) this.data.settings = settings;
+        }),
+        events.onOpenSettings(() => {
+          this.settingsOpen = true;
         }),
       ]);
       await this.#loadState();
@@ -208,6 +223,35 @@ class Mixer {
 
   /** La bandeja pidió "Restablecer audio de Windows": se muestra la confirmación. */
   confirmingReset = $state(false);
+
+  /** Configuración abierta (botón de engranaje o la bandeja). */
+  settingsOpen = $state(false);
+
+  /** Cambia un ajuste: al momento en pantalla; si Rust lo rechaza (p. ej. no
+   * pudo escribir el inicio con Windows), vuelve al valor anterior. */
+  async updateSettings(patch: Partial<Settings>): Promise<void> {
+    if (!this.data) return;
+    // Se manda solo lo que cambia: Rust lo combina con lo vigente, así no se
+    // pisa un cambio hecho a la vez desde la bandeja.
+    const previous = { ...this.data.settings };
+    const seq = ++this.#settingsSeq;
+    this.data.settings = { ...previous, ...patch };
+    try {
+      await api.setSettings(patch);
+    } catch (e) {
+      // Solo si no hubo otro cambio después de este.
+      if (this.data && seq === this.#settingsSeq) {
+        this.data.settings = { ...this.data.settings, ...pick(previous, patch) };
+      }
+      this.#fail(e);
+    }
+  }
+
+  /** Las notas de la versión nueva ya se leyeron. */
+  dismissUpdateNotes(): void {
+    if (this.data) this.data.updateNotes = null;
+    api.dismissUpdateNotes().catch((e: unknown) => this.#fail(e));
+  }
 
   async resetAudio(): Promise<void> {
     this.confirmingReset = false;

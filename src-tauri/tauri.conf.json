@@ -22,6 +22,7 @@
         "theme": "Dark",
         "center": true,
         "visible": false,
+        "decorations": false,
         "transparent": true,
         "windowEffects": { "effects": ["mica"] }
       }

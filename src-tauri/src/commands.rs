@@ -4,7 +4,7 @@
 //! Esperar al motor bloquea, así que cada comando lo hace dentro de
 //! `spawn_blocking`: ni la ventana ni los hilos del runtime async se detienen.
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::engine::{EngineHandle, Reply, Request};
 use crate::state::ChannelPatch;
@@ -24,6 +24,16 @@ pub const NAMES: &[&str] = &[
     "get_app_icon",
     "reset_audio",
     "install_update",
+    "set_settings",
+    "check_updates",
+    "dismiss_update_notes",
+    "app_version",
+    "window_minimize",
+    "window_toggle_maximize",
+    "window_close",
+    "window_start_drag",
+    "window_is_maximized",
+    "window_ready",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -118,6 +128,75 @@ pub async fn reset_audio(engine: State<'_, EngineHandle>) -> Reply {
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     crate::updater::install(app).await
+}
+
+/// Ajustes desde la ventana de configuración: solo los campos que cambian.
+/// Serde ya rechaza valores inválidos (tema desconocido, campos extra).
+#[tauri::command]
+pub fn set_settings(
+    app: tauri::AppHandle,
+    patch: crate::state::SettingsPatch,
+) -> Result<(), String> {
+    crate::tray::patch_settings(&app, patch)
+}
+
+/// La interfaz ya pintó (con su tema): ahora sí se muestra la ventana.
+#[tauri::command]
+pub fn window_ready(app: tauri::AppHandle) {
+    crate::tray::show_when_ready(&app);
+}
+
+/// "Buscar actualizaciones" en la configuración (igual que en la bandeja).
+#[tauri::command]
+pub fn check_updates(app: tauri::AppHandle) {
+    crate::updater::check(&app);
+}
+
+/// Las notas de la versión ya se vieron.
+#[tauri::command]
+pub fn dismiss_update_notes(engine: State<'_, EngineHandle>) {
+    engine.post(Request::DismissUpdateNotes);
+}
+
+/// Versión instalada, para mostrarla en la configuración.
+#[tauri::command]
+pub fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+// --- Barra de título propia ------------------------------------------------------
+// La ventana no tiene la barra de Windows; estos comandos solo actúan sobre la
+// ventana que los llama (sin dar a la interfaz permisos de ventana de Tauri).
+
+#[tauri::command]
+pub fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+pub fn window_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+/// Cerrar = ocultar en la bandeja, igual que antes con la X de Windows.
+#[tauri::command]
+pub fn window_close(window: tauri::WebviewWindow) {
+    crate::tray::hide_main(window.app_handle());
+}
+
+/// Arrastrar la ventana desde la barra (con el botón del mouse apretado).
+#[tauri::command]
+pub fn window_start_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+#[tauri::command]
+pub fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
 }
 
 #[cfg(test)]

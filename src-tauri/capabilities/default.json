@@ -18,6 +18,16 @@
     "allow-reorder-channels",
     "allow-get-app-icon",
     "allow-reset-audio",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-set-settings",
+    "allow-check-updates",
+    "allow-dismiss-update-notes",
+    "allow-app-version",
+    "allow-window-minimize",
+    "allow-window-toggle-maximize",
+    "allow-window-close",
+    "allow-window-start-drag",
+    "allow-window-is-maximized",
+    "allow-window-ready"
   ]
 }

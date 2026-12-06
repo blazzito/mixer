@@ -26,8 +26,8 @@ use crate::audio::{icons, process};
 use crate::encode;
 use crate::logs;
 use crate::state::{
-    self, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded, Master, Settings,
-    WindowState,
+    self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded, Master,
+    Settings, WindowState,
 };
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
@@ -132,6 +132,8 @@ pub enum Request {
     GetWindowState,
     /// Guarda ya la config pendiente (antes de que el actualizador cierre Mixer).
     SaveNow,
+    /// Las novedades de esta versión ya se vieron.
+    DismissUpdateNotes,
 }
 
 pub type Reply = Result<Value, String>;
@@ -292,9 +294,17 @@ struct StateView<'a> {
     default_device_id: Option<&'a str>,
     apps: &'a [AppView],
     settings: &'a Settings,
+    /// Novedades de esta versión si se abre por primera vez tras actualizar.
+    update_notes: Option<NotesView>,
     /// `false` si Windows no deja cambiar la salida por app (solo volúmenes).
     policy_available: bool,
     warnings: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+struct NotesView {
+    version: &'static str,
+    notes: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -604,6 +614,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     return Ok(Value::Null);
                 }
                 self.config.window = Some(next);
+            }
+            Request::DismissUpdateNotes => {
+                if self.config.last_version.as_deref() == Some(CURRENT_VERSION) {
+                    return Ok(Value::Null);
+                }
+                self.config.last_version = Some(CURRENT_VERSION.to_owned());
             }
             Request::SaveNow => {
                 self.save_now();
@@ -1087,6 +1103,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
+            update_notes: (self.config.last_version.as_deref() != Some(CURRENT_VERSION)).then(
+                || NotesView {
+                    version: CURRENT_VERSION,
+                    notes: crate::changelog::notes_for(CURRENT_VERSION).unwrap_or(""),
+                },
+            ),
             policy_available: self.policy.is_some(),
             warnings: &self.warnings,
         };

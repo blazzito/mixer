@@ -174,7 +174,7 @@
     position: relative;
     height: 44px;
     padding: 0 var(--space-4);
-    color: var(--color);
+    color: color-mix(in srgb, var(--color) var(--accent-text-mix), #000);
   }
 
   .movable {
@@ -204,7 +204,7 @@
   .moving {
     box-shadow:
       0 0 0 2px var(--color),
-      0 10px 28px rgb(0 0 0 / 0.45);
+      0 10px 28px var(--shadow-strong);
   }
 
   .gear {
@@ -221,7 +221,7 @@
   }
 
   .gear:hover {
-    background: rgb(255 255 255 / 0.08);
+    background: var(--overlay-2);
     color: var(--text);
   }
 
@@ -307,7 +307,7 @@
     margin: 0 var(--space-2) var(--space-2);
     padding: var(--space-2);
     /* Borde punteado tenue que se ilumina al arrastrar algo encima. */
-    border: 1px dashed rgb(255 255 255 / 0.09);
+    border: 1px dashed var(--overlay-2);
     border-radius: var(--radius-control);
     transition:
       background 120ms,

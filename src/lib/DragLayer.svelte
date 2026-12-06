@@ -35,8 +35,8 @@
     white-space: nowrap;
     pointer-events: none;
     box-shadow:
-      0 8px 22px rgb(0 0 0 / 0.5),
-      0 0 0 1px rgb(0 0 0 / 0.2);
+      0 8px 22px var(--shadow-strong),
+      0 0 0 1px var(--shadow-soft);
     transform: scale(1.04);
     cursor: grabbing;
   }

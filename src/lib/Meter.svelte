@@ -100,6 +100,6 @@
     bottom: calc(var(--peak) * 100%);
     height: 2px;
     border-radius: 1px;
-    background: rgb(255 255 255 / 0.75);
+    background: var(--meter-peak);
   }
 </style>

@@ -60,7 +60,7 @@
   }
 
   dialog::backdrop {
-    background: rgb(10 12 15 / 0.6);
+    background: var(--backdrop);
   }
 
   .card {
@@ -73,7 +73,7 @@
     border-top: 3px solid var(--warning);
     border-radius: 10px;
     background: var(--bg-column);
-    box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
+    box-shadow: 0 16px 40px var(--shadow-strong);
   }
 
   header {

@@ -84,7 +84,7 @@
   }
 
   button.value:hover {
-    background: rgb(255 255 255 / 0.05);
+    background: var(--overlay-1);
   }
 
   button.value:focus-visible,

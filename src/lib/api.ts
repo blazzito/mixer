@@ -37,9 +37,18 @@ export interface AppInfo {
   active: boolean;
 }
 
+export type Theme = "dark" | "light";
+
 export interface Settings {
   startWithWindows: boolean;
   startMinimized: boolean;
+  theme: Theme;
+}
+
+/** Notas de la versión recién instalada (texto del release de GitHub). */
+export interface UpdateNotes {
+  version: string;
+  notes: string;
 }
 
 export interface MixerState {
@@ -49,6 +58,7 @@ export interface MixerState {
   defaultDeviceId: string | null;
   apps: AppInfo[];
   settings: Settings;
+  updateNotes: UpdateNotes | null;
   policyAvailable: boolean;
   warnings: string[];
 }
@@ -102,6 +112,21 @@ export const api = {
   resetAudio: () => invoke<MixerState>("reset_audio"),
   /** Instala la versión que encontró la bandeja (Mixer se cierra y se reabre). */
   installUpdate: () => invoke("install_update"),
+  /** Solo los ajustes que cambian (Rust los combina, aplica y guarda). */
+  setSettings: (patch: Partial<Settings>) => invoke("set_settings", { patch }),
+  /** Igual que "Buscar actualizaciones…" en la bandeja. */
+  checkUpdates: () => invoke("check_updates"),
+  dismissUpdateNotes: () => invoke("dismiss_update_notes"),
+  appVersion: () => invoke<string>("app_version"),
+  // Barra de título propia (solo actúan sobre esta ventana).
+  windowMinimize: () => invoke("window_minimize"),
+  windowToggleMaximize: () => invoke("window_toggle_maximize"),
+  /** Cerrar = ocultar en la bandeja. */
+  windowClose: () => invoke("window_close"),
+  windowStartDrag: () => invoke("window_start_drag"),
+  windowIsMaximized: () => invoke<boolean>("window_is_maximized"),
+  /** La interfaz ya pintó: Rust muestra la ventana (al arrancar). */
+  windowReady: () => invoke("window_ready"),
 };
 
 export const events = {
@@ -116,6 +141,14 @@ export const events = {
     listen<Master>("master-changed", (e) => cb(e.payload)),
   /** La bandeja pide confirmar "Restablecer audio de Windows". */
   onConfirmReset: (cb: () => void): Promise<UnlistenFn> => listen("confirm-reset", () => cb()),
+  /** La ventana se maximizó o se restauró. */
+  onMaximized: (cb: (maximized: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("window-maximized", (e) => cb(e.payload)),
+  /** Los ajustes cambiaron (también desde la bandeja). */
+  onSettings: (cb: (settings: Settings) => void): Promise<UnlistenFn> =>
+    listen<Settings>("settings-changed", (e) => cb(e.payload)),
+  /** "Configuración…" en la bandeja. */
+  onOpenSettings: (cb: () => void): Promise<UnlistenFn> => listen("open-settings", () => cb()),
   /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */
   onUpdateStatus: (cb: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
     listen<UpdateStatus>("update-status", (e) => cb(e.payload)),

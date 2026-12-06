@@ -188,7 +188,7 @@
   }
 
   dialog::backdrop {
-    background: rgb(10 12 15 / 0.6);
+    background: var(--backdrop);
   }
 
   .card {
@@ -201,7 +201,7 @@
     border-top: 3px solid var(--color);
     border-radius: 10px;
     background: var(--bg-column);
-    box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
+    box-shadow: 0 16px 40px var(--shadow-strong);
   }
 
   header {
@@ -217,7 +217,7 @@
     height: 28px;
     border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--color) 18%, transparent);
-    color: var(--color);
+    color: color-mix(in srgb, var(--color) var(--accent-text-mix), #000);
   }
 
   h2 {
@@ -347,7 +347,7 @@
   .icon.selected {
     border-color: var(--color);
     background: color-mix(in srgb, var(--color) 16%, transparent);
-    color: var(--color);
+    color: color-mix(in srgb, var(--color) var(--accent-text-mix), #000);
   }
 
   button:focus-visible,
@@ -411,7 +411,7 @@
   }
 
   .ghost:hover {
-    background: rgb(255 255 255 / 0.08);
+    background: var(--overlay-2);
     color: var(--text);
   }
 </style>

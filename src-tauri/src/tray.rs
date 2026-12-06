@@ -1,16 +1,17 @@
 //! Ícono de la bandeja y la ventana principal (mostrar, ocultar, inicio).
 //!
 //! Menú: Abrir Mixer · Silenciar todo · Iniciar con Windows · Iniciar
-//! minimizado · Buscar actualizaciones… · Restablecer audio de Windows… ·
+//! minimizado · Configuración… · Buscar actualizaciones… · Restablecer audio de Windows… ·
 //! Salir. Clic izquierdo en el
 //! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::autostart;
 use crate::engine::{EngineHandle, Request};
 use crate::logs;
-use crate::state::{Settings, WindowState};
+use crate::state::{Settings, SettingsPatch, Theme, WindowState};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -18,6 +19,10 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime
 
 /// Evento para la ventana: pedir confirmación antes de restablecer.
 pub const CONFIRM_RESET: &str = "confirm-reset";
+/// Evento para la ventana: abrir la configuración.
+pub const OPEN_SETTINGS: &str = "open-settings";
+/// Evento para la ventana: los ajustes cambiaron (p. ej. desde la bandeja).
+pub const SETTINGS_CHANGED: &str = "settings-changed";
 /// Argumento con el que Windows arranca Mixer al iniciar sesión.
 pub const AUTOSTART_ARG: &str = "--autostart";
 
@@ -29,12 +34,38 @@ pub struct Tray {
     normal: Image<'static>,
     muted: Image<'static>,
     mute_item: CheckMenuItem<Wry>,
+    autostart_item: CheckMenuItem<Wry>,
+    minimized_item: CheckMenuItem<Wry>,
+    /// Ajustes vigentes (copia de los del motor, para comparar al cambiarlos).
+    settings: Mutex<Settings>,
     /// Último silencio mostrado: el Maestro avisa en cada cambio de volumen
     /// y la bandeja solo se toca cuando cambia esto.
     shown_muted: AtomicBool,
 }
 
 impl Tray {
+    pub fn settings(&self) -> Settings {
+        // Un lock envenenado conserva los datos: mejor esos que los valores
+        // por defecto (que activarían el inicio con Windows sin pedirlo).
+        match self.settings.lock() {
+            Ok(settings) => settings.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Pone los checks del menú como dicen los ajustes, sin esperar al hilo
+    /// principal (se puede llamar desde cualquier hilo).
+    fn show_settings(&self, settings: &Settings) {
+        let (autostart, minimized) = (self.autostart_item.clone(), self.minimized_item.clone());
+        let (on, min) = (settings.start_with_windows, settings.start_minimized);
+        let _ = self.icon.app_handle().run_on_main_thread(move || {
+            let _ = autostart.set_checked(on);
+            let _ = minimized.set_checked(min);
+            // "Minimizado" solo aplica al iniciar con Windows.
+            let _ = minimized.set_enabled(on);
+        });
+    }
+
     /// Antes de que el actualizador cierre Mixer (y de vuelta si falla).
     pub fn set_visible(&self, visible: bool) {
         let _ = self.icon.set_visible(visible);
@@ -77,7 +108,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         app,
         "minimized",
         "Iniciar minimizado",
-        true,
+        settings.start_with_windows,
         settings.start_minimized,
         None::<&str>,
     )?;
@@ -90,6 +121,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
             &PredefinedMenuItem::separator(app)?,
             &autostart_item,
             &minimized_item,
+            &MenuItem::with_id(app, "settings", "Configuración…", true, None::<&str>)?,
             &MenuItem::with_id(
                 app,
                 "updates",
@@ -133,18 +165,22 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
                 post(app, Request::SetMasterMuted { muted });
             }
             "autostart" | "minimized" => {
-                let settings = Settings {
-                    start_with_windows: autostart.is_checked().unwrap_or(false),
-                    start_minimized: minimized.is_checked().unwrap_or(false),
-                };
-                if event.id().as_ref() == "autostart"
-                    && let Err(e) = set_autostart(settings.start_with_windows)
-                {
-                    logs::warn(&e);
-                    let _ = autostart.set_checked(!settings.start_with_windows);
+                let Some(tray) = app.try_state::<Tray>() else {
                     return;
+                };
+                let mut next = tray.settings();
+                if event.id().as_ref() == "autostart" {
+                    next.start_with_windows = autostart.is_checked().unwrap_or(false);
+                } else {
+                    next.start_minimized = minimized.is_checked().unwrap_or(false);
                 }
-                post(app, Request::SetSettings { settings });
+                if let Err(e) = apply_settings(app, next) {
+                    logs::warn(&e);
+                }
+            }
+            "settings" => {
+                show_main(app);
+                let _ = app.emit_to(MAIN_WINDOW, OPEN_SETTINGS, ());
             }
             "updates" => crate::updater::check(app),
             "reset" => {
@@ -171,6 +207,9 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         normal,
         muted: crossed,
         mute_item,
+        autostart_item,
+        minimized_item,
+        settings: Mutex::new(settings.clone()),
         shown_muted: AtomicBool::new(muted),
     })
 }
@@ -179,6 +218,55 @@ fn post(app: &AppHandle, request: Request) {
     if let Some(engine) = app.try_state::<EngineHandle>() {
         engine.post(request);
     }
+}
+
+/// Cambia los ajustes (desde la bandeja o desde la ventana): inicio con
+/// Windows en el registro, checks del menú, tema de la ventana, config y
+/// aviso a la ventana. Si falla el registro no cambia nada.
+pub fn apply_settings(app: &AppHandle, next: Settings) -> Result<(), String> {
+    let tray = app.try_state::<Tray>().ok_or("La bandeja no está lista")?;
+    let current = tray.settings();
+    if next.start_with_windows != current.start_with_windows
+        && let Err(e) = set_autostart(next.start_with_windows)
+    {
+        tray.show_settings(&current);
+        return Err(e);
+    }
+    match tray.settings.lock() {
+        Ok(mut stored) => *stored = next.clone(),
+        Err(poisoned) => *poisoned.into_inner() = next.clone(),
+    }
+    tray.show_settings(&next);
+    if next.theme != current.theme {
+        apply_theme(app, next.theme);
+    }
+    let _ = app.emit_to(MAIN_WINDOW, SETTINGS_CHANGED, &next);
+    post(app, Request::SetSettings { settings: next });
+    Ok(())
+}
+
+/// Cambio parcial desde la ventana de configuración.
+pub fn patch_settings(app: &AppHandle, patch: SettingsPatch) -> Result<(), String> {
+    let current = app
+        .try_state::<Tray>()
+        .ok_or("La bandeja no está lista")?
+        .settings();
+    apply_settings(app, patch.apply(&current))
+}
+
+/// Tema de la ventana (barra de título y Mica); los colores los pone la interfaz.
+pub fn apply_theme(app: &AppHandle, theme: Theme) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let theme = match theme {
+        Theme::Dark => tauri::Theme::Dark,
+        Theme::Light => tauri::Theme::Light,
+    };
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let _ = target.set_theme(Some(theme));
+    });
 }
 
 /// El usuario cambió "Iniciar con Windows". En desarrollo no se toca el
@@ -211,6 +299,26 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
         crate::sync_levels(app, true, false);
+    }
+}
+
+/// Al arrancar, la ventana se muestra cuando la interfaz avisa que ya pintó
+/// (`window_ready`), o a los 3 s si no avisa (para no quedar invisible).
+static SHOW_PENDING: AtomicBool = AtomicBool::new(false);
+const READY_FALLBACK: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub fn show_once_ready(app: &AppHandle) {
+    SHOW_PENDING.store(true, Ordering::Release);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(READY_FALLBACK);
+        show_when_ready(&app);
+    });
+}
+
+pub fn show_when_ready(app: &AppHandle) {
+    if SHOW_PENDING.swap(false, Ordering::AcqRel) {
+        show_main(app);
     }
 }
 

@@ -1,15 +1,17 @@
 ﻿# Publica una versión de Mixer en GitHub Releases (blazzito/mixer).
 #
-#   .\scripts\release.ps1 -Notes "Qué cambió en esta versión"
+#   .\scripts\release.ps1
 #
 # Antes: subir la versión en src-tauri/tauri.conf.json, src-tauri/Cargo.toml
-# y package.json (las tres iguales), hacer commit y push a main.
+# y package.json (las tres iguales), escribir su sección "## <versión>" en
+# CHANGELOG.md, hacer commit y push a main. Las notas del release salen de
+# esa sección (la misma que muestra la app); -Notes las reemplaza.
 #
 # Compila el instalador firmado con la clave de %USERPROFILE%\.tauri\mixer.key
 # (nunca entra en git), genera latest.json (lo que lee "Buscar
 # actualizaciones…") y crea el release v<versión> en el commit actual.
 param(
-    [Parameter(Mandatory = $true)][string]$Notes
+    [string]$Notes = ""
 )
 $ErrorActionPreference = "Stop"
 $repo = "blazzito/mixer"
@@ -28,6 +30,23 @@ try {
         throw "Las versiones no coinciden: tauri.conf.json $version, Cargo.toml $cargoVersion, package.json $npmVersion"
     }
     $tag = "v$version"
+
+    # --- Notas: la sección "## <versión>" de CHANGELOG.md ----------------------
+    if (-not $Notes) {
+        $lines = [System.IO.File]::ReadAllLines((Join-Path $root "CHANGELOG.md"), [System.Text.Encoding]::UTF8)
+        $section = New-Object System.Collections.Generic.List[string]
+        $inside = $false
+        foreach ($line in $lines) {
+            if ($line -match '^##\s+(.+?)\s*$') {
+                if ($inside) { break }
+                $inside = ($Matches[1] -eq $version)
+                continue
+            }
+            if ($inside) { $section.Add($line) }
+        }
+        $Notes = ($section -join "`n").Trim()
+        if (-not $Notes) { throw "CHANGELOG.md no tiene notas para la versión $version (## $version)." }
+    }
 
     # --- El release sale del commit que ya está en GitHub -----------------------
     if (git status --porcelain) { throw "Hay cambios sin commit." }

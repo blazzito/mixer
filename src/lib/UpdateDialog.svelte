@@ -154,7 +154,7 @@
   }
 
   dialog::backdrop {
-    background: rgb(10 12 15 / 0.6);
+    background: var(--backdrop);
   }
 
   .card {
@@ -168,7 +168,7 @@
     border-top: 3px solid var(--tone);
     border-radius: 10px;
     background: var(--bg-column);
-    box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
+    box-shadow: 0 16px 40px var(--shadow-strong);
   }
 
   .card.error {
@@ -217,7 +217,7 @@
     overflow: auto;
     border: 1px solid var(--border);
     border-radius: var(--radius-control);
-    background: rgb(0 0 0 / 0.2);
+    background: var(--shadow-soft);
     color: var(--text-secondary);
     font: inherit;
     font-size: 12px;
@@ -231,7 +231,7 @@
     height: 6px;
     overflow: hidden;
     border-radius: 3px;
-    background: rgb(255 255 255 / 0.08);
+    background: var(--overlay-2);
   }
 
   .bar span {

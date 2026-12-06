@@ -10,6 +10,7 @@
 #[allow(unsafe_code)]
 pub mod audio;
 pub mod autostart;
+pub mod changelog;
 pub mod commands;
 pub mod encode;
 pub mod engine;
@@ -24,6 +25,9 @@ use tauri::{Emitter, Manager};
 use crate::engine::{EngineHandle, Request, UiSink, events};
 use crate::state::{ConfigStore, Settings};
 use crate::tray::Tray;
+
+/// Evento para la ventana: cambió el estado maximizado.
+const WINDOW_MAXIMIZED: &str = "window-maximized";
 
 /// Manda los eventos del motor a la ventana (y el silencio del Maestro a la bandeja).
 struct TauriUi(tauri::AppHandle);
@@ -79,6 +83,16 @@ pub fn run() -> Result<(), String> {
             commands::get_app_icon,
             commands::reset_audio,
             commands::install_update,
+            commands::set_settings,
+            commands::check_updates,
+            commands::dismiss_update_notes,
+            commands::app_version,
+            commands::window_minimize,
+            commands::window_toggle_maximize,
+            commands::window_close,
+            commands::window_start_drag,
+            commands::window_is_maximized,
+            commands::window_ready,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
@@ -117,6 +131,7 @@ pub fn run() -> Result<(), String> {
 
             let handle = app.handle();
             app.manage(tray::create(handle, &settings, muted)?);
+            tray::apply_theme(handle, settings.theme);
 
             let window_state = app
                 .state::<EngineHandle>()
@@ -131,8 +146,9 @@ pub fn run() -> Result<(), String> {
 
             // La ventana arranca oculta (tauri.conf.json): se muestra salvo que
             // Windows haya iniciado Mixer y la config pida empezar minimizado.
+            // Espera a que la interfaz pinte con su tema (sin destello oscuro).
             if !(autostarted && settings.start_minimized) {
-                tray::show_main(handle);
+                tray::show_once_ready(handle);
             }
             Ok(())
         })
@@ -149,6 +165,14 @@ pub fn run() -> Result<(), String> {
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
             ) {
                 tray::remember_window(window);
+            }
+            if let tauri::WindowEvent::Resized(_) = event {
+                // Para el botón maximizar/restaurar de la barra propia.
+                let _ = window.emit_to(
+                    window.label(),
+                    WINDOW_MAXIMIZED,
+                    window.is_maximized().unwrap_or(false),
+                );
             }
             if matches!(
                 event,

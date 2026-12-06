@@ -16,6 +16,16 @@ fn main() {
         "get_app_icon",
         "reset_audio",
         "install_update",
+        "set_settings",
+        "check_updates",
+        "dismiss_update_notes",
+        "app_version",
+        "window_minimize",
+        "window_toggle_maximize",
+        "window_close",
+        "window_start_drag",
+        "window_is_maximized",
+        "window_ready",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

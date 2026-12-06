@@ -41,9 +41,9 @@
     max-width: 100%;
     height: 30px;
     padding: 0 var(--space-3) 0 var(--space-2);
-    border: 1px solid color-mix(in srgb, var(--color) 60%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color) 80%, transparent);
     border-radius: var(--radius-pill);
-    background: color-mix(in srgb, var(--color) 12%, transparent);
+    background: color-mix(in srgb, var(--color) 22%, transparent);
     color: var(--text);
     font-size: 12.5px;
     cursor: grab;
@@ -80,7 +80,7 @@
     place-items: center;
     width: 18px;
     height: 18px;
-    color: var(--color);
+    color: color-mix(in srgb, var(--color) var(--accent-text-mix), #000);
   }
 
   .name {

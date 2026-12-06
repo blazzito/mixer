@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG_VERSION: u32 = 1;
+/// Versión de Mixer (la de Cargo.toml, igual que tauri.conf.json y package.json).
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_CHANNELS: usize = 12;
 pub const MAX_CHANNEL_NAME: usize = 32;
 const MAX_EXE_NAME: usize = 260;
@@ -60,6 +62,10 @@ pub struct Config {
     /// window-state, que escribiría fuera de %APPDATA%\Mixer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// Última versión de Mixer que se abrió con esta config. Si es otra (o
+    /// falta: config de la 0.1.x), se muestran las novedades de la actual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_version: Option<String>,
 }
 
 /// Geometría de la ventana en píxeles físicos: posición exterior y tamaño interior.
@@ -110,6 +116,38 @@ pub struct Channel {
 pub struct Settings {
     pub start_with_windows: bool,
     pub start_minimized: bool,
+    pub theme: Theme,
+}
+
+/// Cambio parcial de ajustes desde la ventana: solo lo que el usuario tocó.
+/// Se combina con los ajustes vigentes (así no pisa un cambio hecho a la vez
+/// desde la bandeja). Campos desconocidos = error.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub start_with_windows: Option<bool>,
+    pub start_minimized: Option<bool>,
+    pub theme: Option<Theme>,
+}
+
+impl SettingsPatch {
+    pub fn apply(self, current: &Settings) -> Settings {
+        Settings {
+            start_with_windows: self
+                .start_with_windows
+                .unwrap_or(current.start_with_windows),
+            start_minimized: self.start_minimized.unwrap_or(current.start_minimized),
+            theme: self.theme.unwrap_or(current.theme),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
 }
 
 impl Default for Settings {
@@ -117,6 +155,7 @@ impl Default for Settings {
         Self {
             start_with_windows: true,
             start_minimized: true,
+            theme: Theme::Dark,
         }
     }
 }
@@ -145,6 +184,8 @@ impl Default for Config {
             ],
             assignments: BTreeMap::new(),
             pending_release: BTreeSet::new(),
+            // Instalación nueva: no hay novedades que mostrar.
+            last_version: Some(CURRENT_VERSION.to_owned()),
             settings: Settings::default(),
             window: None,
         }
@@ -923,6 +964,25 @@ mod tests {
         let loaded = store.load();
         assert_eq!(loaded.config, c);
         assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn cambio_parcial_de_ajustes() {
+        let current = Settings::default();
+        let patch: SettingsPatch = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        let next = patch.apply(&current);
+        assert_eq!(next.theme, Theme::Light);
+        assert_eq!(next.start_with_windows, current.start_with_windows);
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"otro":true}"#).is_err());
+    }
+
+    #[test]
+    fn ajustes_sin_tema_se_leen_en_oscuro() {
+        let s: Settings =
+            serde_json::from_str(r#"{"startWithWindows":false,"startMinimized":true}"#).unwrap();
+        assert_eq!(s.theme, Theme::Dark);
+        assert!(!s.start_with_windows);
+        assert!(serde_json::from_str::<Settings>(r#"{"theme":"rosa"}"#).is_err());
     }
 
     #[test]

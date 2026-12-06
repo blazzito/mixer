@@ -22,6 +22,21 @@
   --tooltip-bg: #0f1215;
   --thumb-top: #fbfcfd;
   --thumb-bottom: #d6dbe2;
+  --text-strong: #fff;
+  /* Texto e íconos en el color del canal: puro en oscuro; oscurecido en claro
+     para que se lea sobre blanco (amarillos y verdes claros). */
+  --accent-text-mix: 100%;
+  /* Capas sobre el fondo (hover, rieles, marcas) y sombras. */
+  --overlay-1: rgb(255 255 255 / 0.06);
+  --overlay-2: rgb(255 255 255 / 0.08);
+  --overlay-3: rgb(255 255 255 / 0.16);
+  --overlay-4: rgb(255 255 255 / 0.28);
+  --meter-peak: rgb(255 255 255 / 0.75);
+  --backdrop: rgb(10 12 15 / 0.6);
+  --shadow-strong: rgb(0 0 0 / 0.5);
+  --shadow-soft: rgb(0 0 0 / 0.2);
+  /* Fondo semitransparente sobre el efecto Mica de Windows 11. */
+  --bg-glass: rgb(27 31 36 / 0.72);
 
   /* Espaciado: múltiplos de 4 px. */
   --space-1: 4px;
@@ -35,11 +50,51 @@
   --radius-control: 6px;
   --radius-pill: 999px;
 
+  /* Barra de título propia. */
+  --titlebar-h: 36px;
+
   color-scheme: dark;
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   font-size: 14px;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Tema claro: mismas variables, otros valores. Los colores de los canales
+   (acentos) no cambian; el texto sobre ellos sigue siendo oscuro. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-window: #e3e6ea;
+  --bg-column: #ffffff;
+  --bg-header: #f7f8fa;
+  --text: #1b1f24;
+  --text-secondary: #5b6472;
+  --text-faint: #737d8b;
+  --text-strong: #000;
+  --accent-text-mix: 62%;
+  --border: #dde1e6;
+  --border-hover: #c3c9d1;
+  --danger: #e03e3e;
+  --danger-text: #c62828;
+  --warning: #b97500;
+  --warning-text: #9a6200;
+  --meter: #0e9f77;
+  --meter-mid: #e0a800;
+  --meter-high: #e03e3e;
+  --muted-fill: #b5bcc5;
+  --muted-fill-light: #9aa2ad;
+  --tooltip-bg: #ffffff;
+  --thumb-top: #ffffff;
+  --thumb-bottom: #e3e7ec;
+  --overlay-1: rgb(0 0 0 / 0.04);
+  --overlay-2: rgb(0 0 0 / 0.06);
+  --overlay-3: rgb(0 0 0 / 0.12);
+  --overlay-4: rgb(0 0 0 / 0.42);
+  --meter-peak: rgb(0 0 0 / 0.55);
+  --backdrop: rgb(30 34 40 / 0.35);
+  --shadow-strong: rgb(0 0 0 / 0.18);
+  --shadow-soft: rgb(0 0 0 / 0.08);
+  --bg-glass: rgb(221 225 231 / 0.86);
 }
 
 *,
@@ -53,8 +108,7 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  /* Fondo semitransparente sobre el efecto Mica de Windows 11. */
-  background: rgb(27 31 36 / 0.72);
+  background: var(--bg-glass);
   user-select: none;
 }
 
@@ -82,11 +136,11 @@ body.dragging * {
 }
 
 :hover::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 0.14);
+  background: var(--overlay-3);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 0.26);
+  background: var(--overlay-4);
 }
 
 /* Foco visible con teclado en todos los controles: anillo del color del

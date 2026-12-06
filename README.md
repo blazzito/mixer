@@ -1,0 +1,95 @@
+# Mixer
+
+[English](README.en.md) | **Español**
+
+Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus apps en canales (juegos, chat, música...) y controla el volumen, el silencio y la salida de cada canal. Una alternativa sencilla a SteelSeries GG/Sonar.
+
+![Mixer, tema oscuro](docs/screenshots/mixer-dark.png)
+
+![Mixer, tema claro](docs/screenshots/mixer-light.png)
+
+## Funciones
+
+- **Canales** con volumen, silencio y dispositivo de salida propios. Vienen tres de ejemplo (En juego, Chat, Medios); se pueden crear, renombrar, recolorear, reordenar y eliminar.
+- **Maestro**: un volumen y un silencio generales que se aplican sobre todos los canales.
+- **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
+- **Medidores de nivel** por canal (solo mientras la ventana está visible).
+- **Icono en la bandeja** con: Abrir Mixer, Silenciar todo, Iniciar con Windows, Iniciar minimizado, Configuración..., Buscar actualizaciones..., Restablecer audio de Windows... y Salir.
+- **Cerrar la ventana la oculta** en la bandeja; Mixer sigue funcionando. Para cerrarlo del todo: Salir en la bandeja.
+- **Tema oscuro y claro**.
+- **Actualizaciones firmadas**, solo cuando eliges "Buscar actualizaciones...". No hay comprobaciones automáticas.
+- **Recuerda todo** (canales, asignaciones, ajustes, tamaño y posición de la ventana) en `config.json`, con copia de seguridad automática.
+- Una sola instancia: abrir Mixer otra vez muestra la ventana existente.
+
+## Instalación
+
+1. Descarga `Mixer_<versión>_x64-setup.exe` de [GitHub Releases](https://github.com/blazzito/mixer/releases/latest).
+2. Ejecútalo. Se instala solo para tu usuario y no pide permisos de administrador.
+
+El instalador no está firmado con un certificado de código, así que Windows SmartScreen puede mostrar un aviso. Para continuar: **Más información → Ejecutar de todas formas**.
+
+Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; ambas opciones se cambian desde la bandeja o desde Configuración.
+
+**Requisitos:** Windows 11 de 64 bits. La ventana usa el efecto Mica, que solo existe en Windows 11.
+
+## Privacidad y seguridad
+
+- **Sin telemetría** ni cuentas.
+- **Sin red**, salvo cuando eliges "Buscar actualizaciones...": entonces lee `latest.json` del último release en GitHub y, si aceptas actualizar, descarga el instalador. El actualizador verifica la firma del instalador con la clave pública incluida en la app antes de ejecutarlo.
+- **Qué escribe en tu equipo:**
+  - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB).
+  - El valor `Mixer` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Iniciar con Windows). Al desactivar la opción también se borra su entrada en `...\Explorer\StartupApproved\Run`. El desinstalador quita ambos.
+  - Nunca escribe en `HKLM`.
+- **Sin administrador, drivers ni servicios.** No instala dispositivos de audio virtuales.
+- **No se mete en otros procesos:** no inyecta código ni lee su memoria. De cada app solo consulta la ruta de su ejecutable (con `PROCESS_QUERY_LIMITED_INFORMATION`) para mostrar su nombre e icono.
+- **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows.
+- **Interfaz no documentada:** para enviar cada app a una salida, Mixer usa `IAudioPolicyConfigFactory`, una interfaz no documentada de Windows. Es el mismo enfoque que usan otras herramientas de código abierto, como EarTrumpet. Todo su uso está aislado en [`src-tauri/src/audio/policy.rs`](src-tauri/src/audio/policy.rs).
+- La interfaz web de la app no tiene acceso a archivos, shell, red ni para abrir enlaces: solo a los comandos propios de Mixer ([`capabilities/default.json`](src-tauri/capabilities/default.json)).
+
+## Cómo funciona
+
+Windows recuerda, para cada app, en qué dispositivo de salida debe sonar y con qué volumen. Mixer no procesa el audio: cuando una app está en un canal, le asigna como salida el dispositivo del canal y pone el volumen de su sesión de audio en `Maestro × canal` (0 si alguno está en silencio). Al devolver una app a "Sin asignar", vuelve al dispositivo predeterminado y al 100 %.
+
+Si algo queda raro, **Restablecer audio de Windows...** devuelve todas las apps a la salida predeterminada de Windows.
+
+## Compilar desde el código
+
+Requisitos:
+
+- [Node.js](https://nodejs.org/) (LTS)
+- [Rust](https://rustup.rs/) estable con el toolchain MSVC (`x86_64-pc-windows-msvc`) y las Build Tools de Visual Studio (C++)
+- WebView2
+
+```powershell
+npm ci
+npm run tauri dev      # desarrollo
+npm run tauri build    # instalador en src-tauri\target\release\bundle\nsis\
+```
+
+Comprobaciones:
+
+```powershell
+npm run check
+
+cd src-tauri
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo audit            # cargo install cargo-audit
+cargo deny check       # cargo install cargo-deny
+```
+
+## Publicar una versión (mantenedor)
+
+1. Sube la versión en `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` y `package.json` (las tres iguales).
+2. Haz commit y push a `main`.
+3. Ejecuta:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Notes "Qué cambió"
+   ```
+
+El script compila el instalador, lo firma, genera `latest.json` y crea el release `v<versión>` en GitHub. La clave de firma vive fuera del repositorio (`%USERPROFILE%\.tauri\mixer.key`) y nunca entra en git.
+
+## Licencia
+
+MIT.

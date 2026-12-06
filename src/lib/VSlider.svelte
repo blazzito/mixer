@@ -156,7 +156,7 @@
   .rail {
     top: calc(var(--thumb-h) / 2);
     bottom: calc(var(--thumb-h) / 2);
-    background: rgb(255 255 255 / 0.06);
+    background: var(--overlay-1);
   }
 
   /* Relleno del color del canal, más claro arriba y con un brillo leve. */
@@ -178,7 +178,7 @@
     bottom: calc(var(--thumb-h) / 2 + var(--at) * var(--span));
     width: 6px;
     height: 1px;
-    background: rgb(255 255 255 / 0.16);
+    background: var(--overlay-3);
   }
 
   /* Medidor pegado a la derecha del riel. */
@@ -196,7 +196,7 @@
     position: absolute;
     right: calc(50% + var(--rail-w) / 2 + 14px);
     bottom: calc(var(--thumb-h) / 2 + var(--at) * var(--span));
-    color: rgb(255 255 255 / 0.28);
+    color: var(--overlay-4);
     font-size: 9px;
     font-variant-numeric: tabular-nums;
     line-height: 1;
@@ -221,8 +221,8 @@
     border-radius: 4px;
     background: linear-gradient(to bottom, var(--thumb-top), var(--thumb-bottom));
     box-shadow:
-      0 2px 6px rgb(0 0 0 / 0.5),
-      inset 0 -1px 0 rgb(0 0 0 / 0.18);
+      0 2px 6px var(--shadow-strong),
+      inset 0 -1px 0 var(--shadow-soft);
     transform: translateX(-50%);
     pointer-events: none;
     transition: transform 120ms ease;
@@ -269,7 +269,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     transform: translateY(-50%) scale(0.91);
-    box-shadow: 0 2px 6px rgb(0 0 0 / 0.4);
+    box-shadow: 0 2px 6px var(--shadow-strong);
   }
 
   @media (prefers-reduced-motion: reduce) {
