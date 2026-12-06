@@ -76,6 +76,7 @@ export const ICONS = {
   close: ["M6 6l12 12M18 6 6 18"],
   gear: [gearPath(), "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"],
   plus: ["M12 5v14M5 12h14"],
+  download: ["M12 4v11M7 10l5 5 5-5", "M5 20h14"],
   monitor: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M8 21h8M12 16v5"],
   app: ["M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"],
   check: ["M5 12.5l4.5 4.5L19 7"],

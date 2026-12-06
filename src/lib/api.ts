@@ -69,6 +69,15 @@ export interface ChannelPatch {
   color?: string;
 }
 
+/** Estado de "Buscar actualizaciones…" (lo manda Rust). */
+export type UpdateStatus =
+  | { state: "checking" }
+  | { state: "upToDate"; current: string }
+  | { state: "available"; version: string; current: string; notes: string | null }
+  /** `progress` es null si no se conoce el tamaño de la descarga. */
+  | { state: "downloading"; progress: number | null }
+  | { state: "error"; action: "check" | "install" };
+
 export const api = {
   getState: () => invoke<MixerState>("get_state"),
   setMaster: (volume: number, muted: boolean) =>
@@ -91,6 +100,8 @@ export const api = {
   getAppIcon: (exe: string) => invoke<string | null>("get_app_icon", { exe }),
   /** Todas las apps al predeterminado y al 100 %, sin asignar. Devuelve el estado nuevo. */
   resetAudio: () => invoke<MixerState>("reset_audio"),
+  /** Instala la versión que encontró la bandeja (Mixer se cierra y se reabre). */
+  installUpdate: () => invoke("install_update"),
 };
 
 export const events = {
@@ -105,4 +116,7 @@ export const events = {
     listen<Master>("master-changed", (e) => cb(e.payload)),
   /** La bandeja pide confirmar "Restablecer audio de Windows". */
   onConfirmReset: (cb: () => void): Promise<UnlistenFn> => listen("confirm-reset", () => cb()),
+  /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */
+  onUpdateStatus: (cb: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
+    listen<UpdateStatus>("update-status", (e) => cb(e.payload)),
 };

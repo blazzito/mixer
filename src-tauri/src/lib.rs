@@ -16,6 +16,7 @@ pub mod engine;
 pub mod logs;
 pub mod state;
 pub mod tray;
+pub mod updater;
 
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -61,6 +62,9 @@ pub fn run() -> Result<(), String> {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main(app);
         }))
+        // Solo se usa desde Rust, al pulsar "Buscar actualizaciones…".
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::Updates::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_master,
@@ -74,6 +78,7 @@ pub fn run() -> Result<(), String> {
             commands::reorder_channels,
             commands::get_app_icon,
             commands::reset_audio,
+            commands::install_update,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;

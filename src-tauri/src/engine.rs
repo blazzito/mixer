@@ -130,6 +130,8 @@ pub enum Request {
         state: WindowState,
     },
     GetWindowState,
+    /// Guarda ya la config pendiente (antes de que el actualizador cierre Mixer).
+    SaveNow,
 }
 
 pub type Reply = Result<Value, String>;
@@ -602,6 +604,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     return Ok(Value::Null);
                 }
                 self.config.window = Some(next);
+            }
+            Request::SaveNow => {
+                self.save_now();
+                return Ok(Value::Null);
             }
             Request::GetWindowState => {
                 return Ok(serde_json::to_value(self.config.window).unwrap_or(Value::Null));

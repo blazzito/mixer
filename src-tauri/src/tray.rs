@@ -1,7 +1,8 @@
 //! Ícono de la bandeja y la ventana principal (mostrar, ocultar, inicio).
 //!
 //! Menú: Abrir Mixer · Silenciar todo · Iniciar con Windows · Iniciar
-//! minimizado · Restablecer audio de Windows… · Salir. Clic izquierdo en el
+//! minimizado · Buscar actualizaciones… · Restablecer audio de Windows… ·
+//! Salir. Clic izquierdo en el
 //! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +35,11 @@ pub struct Tray {
 }
 
 impl Tray {
+    /// Antes de que el actualizador cierre Mixer (y de vuelta si falla).
+    pub fn set_visible(&self, visible: bool) {
+        let _ = self.icon.set_visible(visible);
+    }
+
     /// Se llama desde el hilo del motor: no espera al hilo principal (la
     /// bandeja se actualiza allí cuando pueda).
     pub fn set_muted(&self, muted: bool) {
@@ -86,6 +92,13 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
             &minimized_item,
             &MenuItem::with_id(
                 app,
+                "updates",
+                "Buscar actualizaciones…",
+                true,
+                None::<&str>,
+            )?,
+            &MenuItem::with_id(
+                app,
                 "reset",
                 "Restablecer audio de Windows…",
                 true,
@@ -133,6 +146,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
                 }
                 post(app, Request::SetSettings { settings });
             }
+            "updates" => crate::updater::check(app),
             "reset" => {
                 show_main(app);
                 let _ = app.emit_to(MAIN_WINDOW, CONFIRM_RESET, ());

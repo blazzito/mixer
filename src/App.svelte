@@ -4,6 +4,7 @@
   import { flip } from "svelte/animate";
   import ChannelEditor from "./lib/ChannelEditor.svelte";
   import ResetDialog from "./lib/ResetDialog.svelte";
+  import UpdateDialog from "./lib/UpdateDialog.svelte";
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
@@ -185,6 +186,9 @@
     </button>
   </div>
 {/if}
+
+<!-- Fuera del {#if}: la bandeja puede buscar actualizaciones aunque el mezclador no cargue. -->
+<UpdateDialog />
 
 <style>
   .app {

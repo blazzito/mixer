@@ -15,6 +15,7 @@ fn main() {
         "reorder_channels",
         "get_app_icon",
         "reset_audio",
+        "install_update",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

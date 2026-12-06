@@ -23,6 +23,7 @@ pub const NAMES: &[&str] = &[
     "reorder_channels",
     "get_app_icon",
     "reset_audio",
+    "install_update",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -110,6 +111,13 @@ pub async fn get_app_icon(engine: State<'_, EngineHandle>, exe: String) -> Reply
 #[tauri::command]
 pub async fn reset_audio(engine: State<'_, EngineHandle>) -> Reply {
     call(engine, Request::ResetAudio).await
+}
+
+/// "Actualizar" en el aviso de versión nueva. Sin argumentos: solo instala
+/// la que encontró la bandeja (con la firma verificada por el plugin).
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    crate::updater::install(app).await
 }
 
 #[cfg(test)]

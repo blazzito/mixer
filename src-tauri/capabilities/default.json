@@ -17,6 +17,7 @@
     "allow-delete-channel",
     "allow-reorder-channels",
     "allow-get-app-icon",
-    "allow-reset-audio"
+    "allow-reset-audio",
+    "allow-install-update"
   ]
 }
