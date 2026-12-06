@@ -4,6 +4,7 @@
 // se muestra el error y se vuelve a pedir el estado completo.
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { SvelteSet } from "svelte/reactivity";
 import {
   api,
   events,
@@ -54,6 +55,10 @@ class Mixer {
   /** Último error de una acción (se oculta solo). */
   error = $state<string | null>(null);
   icons = $state<Record<string, string | null>>({});
+  /** Apps que han sonado (o que el usuario soltó en "Sin asignar") desde que
+   * se abrió Mixer. Las demás sin asignar se esconden tras "+N en silencio". */
+  heard = new SvelteSet<string>();
+  showSilent = $state(false);
 
   #unlisten: UnlistenFn[] = [];
   #slots = new Map<string, { next: Call | null }>();
@@ -76,6 +81,7 @@ class Mixer {
       this.#unlisten = await Promise.all([
         events.onSessions((apps) => {
           if (this.data) this.data.apps = this.#withPendingAssigns(apps);
+          this.#noteHeard(apps);
         }),
         events.onDevices(({ devices, defaultDeviceId }) => {
           if (!this.data) return;
@@ -84,6 +90,13 @@ class Mixer {
         }),
         events.onLevels((payload) => {
           this.levels = payload;
+        }),
+        events.onMaster((master) => {
+          // Si hay un cambio del Maestro en camino desde aquí, ese manda.
+          if (this.data && !this.#slots.has("master")) this.data.master = master;
+        }),
+        events.onConfirmReset(() => {
+          this.confirmingReset = true;
         }),
       ]);
       await this.#loadState();
@@ -104,6 +117,19 @@ class Mixer {
       (app) =>
         app.channelId === channelId && (channelId !== null || app.running),
     );
+  }
+
+  /** "Sin asignar" dividido: las que se muestran y las que están en silencio
+   * (abiertas, pero sin haber sonado desde que se abrió Mixer). */
+  unassigned(): { shown: AppInfo[]; silent: AppInfo[] } {
+    const all = this.appsIn(null);
+    if (this.showSilent) return { shown: all, silent: [] };
+    const shown: AppInfo[] = [];
+    const silent: AppInfo[] = [];
+    for (const app of all) {
+      (app.active || this.heard.has(app.exe) ? shown : silent).push(app);
+    }
+    return { shown, silent };
   }
 
   /** El dispositivo guardado del canal, si sigue conectado. */
@@ -172,12 +198,32 @@ class Mixer {
     const app = this.data?.apps.find((a) => a.exe === exe);
     if (!app || app.channelId === channelId) return false;
     app.channelId = channelId;
+    if (channelId === null) this.heard.add(exe);
     this.#pendingAssign.set(exe, channelId);
     this.#send(`assign:${exe}`, () => api.assignApp(exe, channelId));
     return true;
   }
 
   // --- Canales ---------------------------------------------------------------
+
+  /** La bandeja pidió "Restablecer audio de Windows": se muestra la confirmación. */
+  confirmingReset = $state(false);
+
+  async resetAudio(): Promise<void> {
+    this.confirmingReset = false;
+    try {
+      // Las que estaban en canales vuelven a "Sin asignar" y deben verse.
+      for (const app of this.data?.apps ?? []) {
+        if (app.channelId !== null) this.heard.add(app.exe);
+      }
+      const data = await this.#serial(() => api.resetAudio());
+      ++this.#stateSeq; // descarta recargas más viejas
+      data.warnings = data.warnings.filter((w) => !this.#dismissed.has(w));
+      this.data = data;
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
 
   /** Hay una creación en curso ("+ Añadir" se desactiva mientras tanto). */
   creating = $state(false);
@@ -367,7 +413,14 @@ class Mixer {
     if (seq !== this.#stateSeq) return;
     data.warnings = data.warnings.filter((w) => !this.#dismissed.has(w));
     data.apps = this.#withPendingAssigns(data.apps);
+    this.#noteHeard(data.apps);
     this.data = data;
+  }
+
+  #noteHeard(apps: AppInfo[]): void {
+    for (const app of apps) {
+      if (app.active) this.heard.add(app.exe);
+    }
   }
 
   #withPendingAssigns(apps: AppInfo[]): AppInfo[] {

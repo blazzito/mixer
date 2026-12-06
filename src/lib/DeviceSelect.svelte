@@ -1,100 +1,295 @@
 <script lang="ts">
-  import type { Channel } from "./api";
+  // Selector de salida de un canal con menú propio: ícono según el tipo de
+  // dispositivo, nombre corto (completo en el tooltip) y check en el actual.
+  // El menú usa la API "popover" (capa superior: no lo recorta la columna).
+  import type { Channel, Device } from "./api";
+  import { deviceIcon, shortDeviceName } from "./devices";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons";
   import { mixer } from "./mixer.svelte";
 
   let { channel }: { channel: Channel } = $props();
 
-  const DEFAULT = "";
-  const MISSING = ":desconectado";
+  const GAP = 4;
+  const MAX_WIDTH = 320;
+
+  let trigger: HTMLButtonElement | undefined = $state();
+  let menu: HTMLDivElement | undefined = $state();
+  let open = $state(false);
+  // Al presionar el botón con el menú abierto, el navegador ya lo cierra
+  // (clic fuera del popover) antes del clic: sin esto se volvería a abrir.
+  let openAtPointerDown: boolean | null = null;
 
   const devices = $derived(mixer.data?.devices ?? []);
+  const current = $derived(mixer.deviceOf(channel));
   const disconnected = $derived(mixer.isDisconnected(channel));
-  const selected = $derived(
-    channel.deviceId === null ? DEFAULT : (mixer.deviceOf(channel)?.id ?? MISSING),
-  );
   const disabled = $derived(!mixer.data?.policyAvailable);
+  const defaultDevice = $derived(
+    devices.find((d) => d.id.toLowerCase() === mixer.data?.defaultDeviceId?.toLowerCase()),
+  );
+
+  const label = $derived(
+    disconnected
+      ? "Desconectado"
+      : current
+        ? shortDeviceName(current.name)
+        : "Predeterminado de Windows",
+  );
+  const icon = $derived<IconName>(
+    disconnected ? "warning" : current ? deviceIcon(current) : "windows",
+  );
   const title = $derived(
     disabled
       ? "Windows no permite cambiar la salida por aplicación en este equipo"
       : disconnected
-        ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado"
-        : selected === DEFAULT
-          ? `Predeterminado de Windows: ${mixer.defaultDeviceName() ?? "ninguno"}`
-          : "Salida del canal",
+        ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado hasta que vuelva"
+        : current
+          ? current.name
+          : `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`,
   );
 
-  function onchange(e: Event & { currentTarget: HTMLSelectElement }): void {
-    const value = e.currentTarget.value;
-    if (value === MISSING) return;
-    mixer.setChannelDevice(channel.id, value === DEFAULT ? null : value);
+  function place(): void {
+    if (!trigger || !menu) return;
+    const rect = trigger.getBoundingClientRect();
+    menu.style.minWidth = `${rect.width}px`;
+    menu.style.maxWidth = `${Math.max(rect.width, MAX_WIDTH)}px`;
+    const height = menu.offsetHeight;
+    const below = rect.bottom + GAP + height <= window.innerHeight;
+    menu.style.top = `${below ? rect.bottom + GAP : Math.max(GAP, rect.top - GAP - height)}px`;
+    menu.style.left = `${Math.min(rect.left, window.innerWidth - menu.offsetWidth - GAP)}px`;
+  }
+
+  function toggle(): void {
+    if (!menu) return;
+    const wasOpen = openAtPointerDown ?? open;
+    openAtPointerDown = null;
+    if (wasOpen) {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      return;
+    }
+    menu.showPopover();
+    place();
+    // Foco en la opción actual para moverse con las flechas.
+    menu.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }
+
+  function choose(deviceId: string | null): void {
+    menu?.hidePopover();
+    trigger?.focus();
+    mixer.setChannelDevice(channel.id, deviceId);
+  }
+
+  function onmenukeydown(e: KeyboardEvent): void {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    e.preventDefault();
+    const items = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? items.length - 1
+          : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  }
+
+  // Si el tablero se desplaza o la ventana cambia de tamaño, el menú se cierra.
+  $effect(() => {
+    if (!open) return;
+    const close = () => menu?.hidePopover();
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  });
+
+  function isCurrent(device: Device): boolean {
+    return current?.id === device.id;
   }
 </script>
 
-<label class="select" class:disconnected {title}>
-  <select value={selected} {disabled} {onchange} aria-label="Salida de {channel.name}">
-    <option value={DEFAULT}>Predeterminado de Windows</option>
-    {#each devices as device (device.id)}
-      <option value={device.id}>{device.name}</option>
-    {/each}
-    {#if disconnected}
-      <option value={MISSING} disabled>Desconectado</option>
-    {/if}
-  </select>
-  <span class="arrow"><Icon name="chevron" size={14} /></span>
-</label>
+<button
+  bind:this={trigger}
+  type="button"
+  class="trigger"
+  class:open
+  class:disconnected
+  {disabled}
+  {title}
+  aria-haspopup="menu"
+  aria-expanded={open}
+  aria-label="Salida de {channel.name}: {label}"
+  onpointerdown={() => (openAtPointerDown = open)}
+  onclick={toggle}
+>
+  <Icon name={icon} size={15} />
+  <span class="name">{label}</span>
+  <span class="chevron"><Icon name="chevron" size={14} /></span>
+</button>
+
+<div
+  bind:this={menu}
+  class="menu"
+  popover="auto"
+  role="menu"
+  tabindex="-1"
+  aria-label="Salidas"
+  ontoggle={(e) => {
+    open = (e as ToggleEvent).newState === "open";
+    // Cerrado con Esc (el foco estaba en el menú): vuelve al botón.
+    const active = document.activeElement;
+    if (!open && (active === document.body || menu?.contains(active))) trigger?.focus();
+  }}
+  onkeydown={onmenukeydown}
+>
+  <button
+    type="button"
+    class="item"
+    role="menuitemradio"
+    aria-checked={channel.deviceId === null}
+    title={`Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`}
+    onclick={() => choose(null)}
+  >
+    <Icon name="windows" size={15} />
+    <span class="name">Predeterminado de Windows</span>
+    {#if channel.deviceId === null}<span class="check"><Icon name="check" size={14} /></span>{/if}
+  </button>
+  <div class="separator"></div>
+  {#each devices as device (device.id)}
+    <button
+      type="button"
+      class="item"
+      role="menuitemradio"
+      aria-checked={isCurrent(device)}
+      title={device.name}
+      onclick={() => choose(device.id)}
+    >
+      <Icon name={deviceIcon(device)} size={15} />
+      <span class="name">{shortDeviceName(device.name)}</span>
+      {#if isCurrent(device)}<span class="check"><Icon name="check" size={14} /></span>{/if}
+    </button>
+  {/each}
+</div>
 
 <style>
-  .select {
-    position: relative;
-    display: block;
-  }
-
-  select {
+  .trigger {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     width: 100%;
     height: 32px;
-    padding: 0 28px 0 10px;
-    border: 1px solid #323a44;
-    border-radius: 6px;
+    padding: 0 var(--space-2) 0 var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
     background: var(--bg-header);
     color: var(--text);
     font: inherit;
     font-size: 12.5px;
-    appearance: none;
+    text-align: left;
     cursor: pointer;
-    text-overflow: ellipsis;
   }
 
-  select:hover:not(:disabled) {
-    border-color: #46505c;
+  .trigger > :global(svg:first-child) {
+    color: var(--text-secondary);
   }
 
-  select:focus-visible {
-    outline: 2px solid var(--master);
+  .trigger:hover:not(:disabled),
+  .trigger.open {
+    border-color: var(--border-hover);
+  }
+
+  .trigger:focus-visible {
+    outline: 2px solid var(--color, var(--master));
     outline-offset: 1px;
   }
 
-  select:disabled {
+  .trigger:disabled {
     color: var(--text-secondary);
     cursor: default;
   }
 
-  option {
+  .trigger.disconnected {
+    border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+    color: var(--warning-text);
+  }
+
+  .trigger.disconnected > :global(svg:first-child) {
+    color: var(--warning);
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .chevron {
+    display: flex;
+    color: var(--text-secondary);
+    transition: transform 120ms;
+  }
+
+  .open .chevron {
+    transform: rotate(180deg);
+  }
+
+  /* El popover del navegador viene centrado: se coloca a mano bajo el botón. */
+  .menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: var(--space-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
     background: var(--bg-column);
     color: var(--text);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+    outline: none;
   }
 
-  .disconnected select {
-    border-color: #b7791f;
-    color: #f6c56b;
+  .item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    height: 32px;
+    padding: 0 var(--space-2);
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
   }
 
-  .arrow {
-    position: absolute;
-    right: 9px;
-    top: 50%;
-    transform: translateY(-50%);
+  .item > :global(svg:first-child) {
     color: var(--text-secondary);
-    pointer-events: none;
+  }
+
+  .item:hover,
+  .item:focus-visible {
+    background: rgb(255 255 255 / 0.06);
+    outline: none;
+  }
+
+  .item[aria-checked="true"] {
+    color: #fff;
+  }
+
+  .check {
+    display: flex;
+    color: var(--color, var(--master));
+  }
+
+  .separator {
+    height: 1px;
+    margin: var(--space-1) var(--space-2);
+    background: var(--border);
   }
 </style>

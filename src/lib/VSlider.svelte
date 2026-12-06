@@ -1,11 +1,15 @@
 <script lang="ts">
-  // Slider vertical: arrastrar o hacer clic en la pista, rueda = ±2 %,
-  // flechas = ±1 %, RePág/AvPág = ±10 %. Al lado, el medidor de nivel.
+  // Slider vertical: arrastrar o hacer clic en el riel para saltar, rueda =
+  // ±2 %, flechas = ±1 %, RePág/AvPág = ±10 %, doble clic = 100 %. Al lado,
+  // el medidor de nivel.
+
+  import Meter from "./Meter.svelte";
 
   let {
     value,
     color,
     level = 0,
+    muted = false,
     label,
     onchange,
   }: {
@@ -13,22 +17,19 @@
     color: string;
     /** Pico 0..1 (lineal). */
     level?: number;
+    /** Silenciado: el relleno pasa a gris. */
+    muted?: boolean;
     label: string;
     onchange: (value: number) => void;
   } = $props();
 
   const WHEEL_STEP = 0.02;
-  /** Mitad del alto del thumb: la pista útil empieza y acaba a esa distancia. */
-  const INSET = 6;
-  /** El medidor muestra de -60 dB a 0 dB, como los medidores habituales. */
-  const METER_FLOOR_DB = -60;
+  /** Mitad del alto del tirador: la pista útil empieza y acaba a esa distancia. */
+  const INSET = 9;
+  const TICKS = [0.25, 0.5, 0.75];
 
   let track: HTMLDivElement | undefined = $state();
   let dragging = $state(false);
-
-  const meter = $derived(
-    level > 0 ? Math.min(1, Math.max(0, 1 - (20 * Math.log10(level)) / METER_FLOOR_DB)) : 0,
-  );
 
   function set(next: number): void {
     const v = Math.round(Math.min(1, Math.max(0, next)) * 100) / 100;
@@ -92,8 +93,8 @@
   bind:this={track}
   class="track"
   class:dragging
+  class:muted
   style:--value={value}
-  style:--meter={meter}
   style:--color={color}
   role="slider"
   tabindex="0"
@@ -108,87 +109,175 @@
   {onpointerup}
   onpointercancel={onpointerup}
   {onkeydown}
+  ondblclick={() => set(1)}
 >
-  <div class="rail"><div class="fill"></div></div>
-  <div class="meter"><div class="meter-fill"></div></div>
-  <div class="thumb"></div>
+  {#each TICKS as tick (tick)}
+    <span class="tick" style:--at={tick}></span>
+    <span class="tick-label" style:--at={tick} aria-hidden="true">{tick * 100}</span>
+  {/each}
+  <div class="rail"></div>
+  <div class="fill"></div>
+  <div class="meter"><Meter {level} /></div>
+  <div class="thumb">
+    {#if dragging}
+      <span class="tooltip">{Math.round(value * 100)}%</span>
+    {/if}
+  </div>
 </div>
 
 <style>
   .track {
-    --thumb-h: 12px;
+    --thumb-h: 18px;
+    --rail-w: 10px;
+    /* Distancia vertical útil (el tirador no se sale por los extremos). */
+    --span: calc(100% - var(--thumb-h));
     position: relative;
-    width: 56px;
+    width: 64px;
     height: 100%;
     cursor: pointer;
     touch-action: none;
     outline: none;
-    border-radius: 6px;
+    border-radius: 8px;
   }
 
   .track:focus-visible {
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--color) 60%, transparent);
   }
 
-  .rail {
-    position: absolute;
-    left: 50%;
-    top: calc(var(--thumb-h) / 2);
-    bottom: calc(var(--thumb-h) / 2);
-    width: 6px;
-    transform: translateX(-50%);
-    border-radius: 3px;
-    background: #171b20;
-    overflow: hidden;
-  }
-
+  .rail,
   .fill {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: calc(var(--value) * 100%);
-    background: var(--color);
+    left: 50%;
+    width: var(--rail-w);
+    transform: translateX(-50%);
+    border-radius: calc(var(--rail-w) / 2);
+  }
+
+  .rail {
+    top: calc(var(--thumb-h) / 2);
+    bottom: calc(var(--thumb-h) / 2);
+    background: rgb(255 255 255 / 0.06);
+  }
+
+  /* Relleno del color del canal, más claro arriba y con un brillo leve. */
+  .fill {
+    bottom: calc(var(--thumb-h) / 2);
+    height: calc(var(--value) * var(--span));
+    background: linear-gradient(
+      to top,
+      var(--color),
+      color-mix(in srgb, var(--color) 70%, white)
+    );
+    box-shadow: 0 0 10px color-mix(in srgb, var(--color) 35%, transparent);
+  }
+
+  /* Marcas tenues a la izquierda del riel en 25, 50 y 75 %. */
+  .tick {
+    position: absolute;
+    right: calc(50% + var(--rail-w) / 2 + 5px);
+    bottom: calc(var(--thumb-h) / 2 + var(--at) * var(--span));
+    width: 6px;
+    height: 1px;
+    background: rgb(255 255 255 / 0.16);
+  }
+
+  /* Medidor pegado a la derecha del riel. */
+  /* Silenciado: relleno gris, sin brillo, y la línea del tirador también gris. */
+  .muted .fill {
+    background: linear-gradient(to top, var(--muted-fill), var(--muted-fill-light));
+    box-shadow: none;
+  }
+
+  .muted .thumb::after {
+    background: var(--muted-fill-light);
+  }
+
+  .tick-label {
+    position: absolute;
+    right: calc(50% + var(--rail-w) / 2 + 14px);
+    bottom: calc(var(--thumb-h) / 2 + var(--at) * var(--span));
+    color: rgb(255 255 255 / 0.28);
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    transform: translateY(50%);
+    pointer-events: none;
   }
 
   .meter {
     position: absolute;
-    left: calc(50% + 9px);
+    left: calc(50% + var(--rail-w) / 2 + 3px);
     top: calc(var(--thumb-h) / 2);
     bottom: calc(var(--thumb-h) / 2);
-    width: 3px;
-    border-radius: 2px;
-    background: #171b20;
-    overflow: hidden;
   }
 
-  .meter-fill {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: calc(var(--meter) * 100%);
-    background: var(--meter-color, #2dd4a8);
-    transition: height 80ms linear;
-  }
-
+  /* Tirador tipo fader de consola: tapa clara con una línea del color del canal. */
   .thumb {
     position: absolute;
     left: 50%;
-    bottom: calc(var(--value) * (100% - var(--thumb-h)));
-    width: 30px;
+    bottom: calc(var(--value) * var(--span));
+    width: 36px;
     height: var(--thumb-h);
+    border-radius: 4px;
+    background: linear-gradient(to bottom, var(--thumb-top), var(--thumb-bottom));
+    box-shadow:
+      0 2px 6px rgb(0 0 0 / 0.5),
+      inset 0 -1px 0 rgb(0 0 0 / 0.18);
     transform: translateX(-50%);
-    border-radius: 3px;
-    background: #fff;
-    box-shadow: 0 1px 4px rgb(0 0 0 / 0.5);
     pointer-events: none;
+    transition: transform 120ms ease;
+  }
+
+  .thumb::after {
+    content: "";
+    position: absolute;
+    left: 7px;
+    right: 7px;
+    top: 50%;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--color);
+    transform: translateY(-50%);
   }
 
   .track:hover .thumb,
   .dragging .thumb {
-    box-shadow:
-      0 1px 4px rgb(0 0 0 / 0.5),
-      0 0 0 3px color-mix(in srgb, var(--color) 35%, transparent);
+    transform: translateX(-50%) scale(1.1);
+  }
+
+  /* Cambios sin arrastrar (rueda, teclado, clic, escribir el valor). */
+  .track:not(.dragging) .thumb {
+    transition:
+      transform 120ms ease,
+      bottom 120ms ease;
+  }
+
+  .track:not(.dragging) .fill {
+    transition: height 120ms ease;
+  }
+
+  .tooltip {
+    position: absolute;
+    right: calc(100% + 10px);
+    top: 50%;
+    padding: var(--space-1) var(--space-2);
+    border-radius: 4px;
+    background: var(--tooltip-bg);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    transform: translateY(-50%) scale(0.91);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.4);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .thumb,
+    .fill,
+    .track:not(.dragging) .thumb,
+    .track:not(.dragging) .fill {
+      transition: none;
+    }
   }
 </style>

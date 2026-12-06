@@ -8,7 +8,9 @@
   import { drag, DROP_MS } from "./drag.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
+  import { motionMs } from "./motion";
   import { reorder } from "./reorder.svelte";
+  import PercentInput from "./PercentInput.svelte";
   import VSlider from "./VSlider.svelte";
 
   let {
@@ -20,6 +22,8 @@
     level,
     zone,
     zoneTitle,
+    emptyText = "Arrastra aquí una app",
+    zoneFooter,
     apps,
     device,
     onvolume,
@@ -36,6 +40,10 @@
     /** Id de la zona de apps (id de canal o UNASSIGNED). */
     zone: string;
     zoneTitle: string;
+    /** Texto de la zona sin apps. */
+    emptyText?: string;
+    /** Algo más al final de la zona (p. ej. "+2 en silencio"). */
+    zoneFooter?: Snippet;
     apps: AppInfo[];
     device: Snippet;
     onvolume: (value: number) => void;
@@ -46,7 +54,6 @@
   } = $props();
 
   const target = $derived(drag.app !== null && drag.over === zone);
-  const percent = $derived(Math.round(volume * 100));
   const moving = $derived(channelId !== undefined && reorder.id === channelId);
 </script>
 
@@ -68,7 +75,7 @@
       : undefined}
   >
     {#if channelId !== undefined}
-      <span class="grip" aria-hidden="true"></span>
+      <span class="grip" aria-hidden="true"><Icon name="grip" size={14} /></span>
     {/if}
     <Icon name={icon} size={16} />
     <h2>{title}</h2>
@@ -87,12 +94,15 @@
 
   <div class="device">{@render device()}</div>
 
+  <div class="percent">
+    <PercentInput value={volume} label="Volumen de {title}" onchange={onvolume} />
+  </div>
+
   <div class="slider">
-    <VSlider value={volume} {color} {level} label="Volumen de {title}" onchange={onvolume} />
+    <VSlider value={volume} {color} {level} {muted} label="Volumen de {title}" onchange={onvolume} />
   </div>
 
   <div class="controls">
-    <span class="percent">{percent}%</span>
     <button
       type="button"
       class="mute"
@@ -102,7 +112,7 @@
       title={muted ? "Activar sonido" : "Silenciar"}
       onclick={onmute}
     >
-      <Icon name={muted ? "muted" : "volume"} size={16} />
+      <Icon name={muted ? "muted" : "speaker"} size={18} />
     </button>
   </div>
 
@@ -110,25 +120,35 @@
     <h3>{zoneTitle}</h3>
     <div class="apps" role="list">
       {#each apps as app (app.exe)}
-        <div class="slot" animate:flip={{ duration: DROP_MS }}>
+        <div class="slot" animate:flip={{ duration: motionMs(DROP_MS) }}>
           <AppChip {app} {color} {zone} />
         </div>
       {:else}
-        <p class="empty">Arrastra aquí una app</p>
+        <p class="empty">{emptyText}</p>
       {/each}
+      {@render zoneFooter?.()}
     </div>
   </div>
 </section>
 
 <style>
   .column {
-    flex: 0 0 208px;
+    flex: 1 1 200px;
+    min-width: 200px;
+    max-width: 260px;
     height: 100%;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    border-top: 3px solid var(--color);
     border-radius: var(--radius-column);
-    background: var(--bg-column);
+    /* El color del canal baja desde la línea de arriba y se desvanece. */
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--color) 13%, var(--bg-column)) 0,
+      color-mix(in srgb, var(--color) 4%, var(--bg-column)) 40%,
+      var(--bg-column) 75%
+    );
     overflow: hidden;
   }
 
@@ -136,44 +156,42 @@
     transition: opacity 150ms;
   }
 
-  /* Silenciado: se atenúa la columna, pero no el botón (para reactivarlo) ni
-     la zona de apps (para que se vea al soltar una app en ella). */
-  .muted > :not(.controls, .zone),
-  .muted .zone h3 {
-    opacity: 0.45;
+  /* Silenciada: toda la columna al 55 % salvo el botón (para reactivarla).
+     La zona de apps recupera el 100 % mientras se suelta algo en ella. */
+  .muted > :not(.controls, .zone.target) {
+    opacity: 0.55;
   }
 
-  .muted .percent {
-    opacity: 0.45;
+  /* Y el degradado de color de la columna se apaga. */
+  .column.muted {
+    background: var(--bg-column);
   }
 
   header {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
+    position: relative;
     height: 44px;
-    padding: 0 14px;
-    background: var(--bg-header);
+    padding: 0 var(--space-4);
     color: var(--color);
   }
 
   .movable {
-    position: relative;
     cursor: grab;
     touch-action: none;
   }
 
-  /* Barrita de puntos (3 x 2) arriba al centro: "se puede arrastrar". */
+  /* Asa para reordenar: a la izquierda del ícono, solo al pasar el mouse
+     (ocupa el margen de la cabecera, así el título no se mueve). */
   .grip {
     position: absolute;
-    top: 3px;
-    left: 50%;
-    width: 21px;
-    height: 10px;
-    transform: translateX(-50%);
-    background-image: radial-gradient(circle, var(--text-secondary) 1.2px, transparent 1.6px);
-    background-size: 7px 5px;
-    opacity: 0.55;
+    left: 1px;
+    top: 50%;
+    display: flex;
+    color: var(--text-secondary);
+    opacity: 0;
+    transform: translateY(-50%);
     transition: opacity 120ms;
   }
 
@@ -181,6 +199,7 @@
   .moving .grip {
     opacity: 1;
   }
+
 
   .moving {
     box-shadow:
@@ -192,8 +211,8 @@
     display: grid;
     place-items: center;
     margin-left: auto;
-    margin-right: -6px;
-    padding: 5px;
+    margin-right: -8px;
+    padding: var(--space-1);
     border: none;
     border-radius: 5px;
     background: transparent;
@@ -223,36 +242,35 @@
   }
 
   .device {
-    padding: 12px 12px 6px;
+    padding: var(--space-3) var(--space-3) var(--space-2);
   }
 
+  .percent {
+    padding: var(--space-1) var(--space-3) 0;
+  }
+
+  /* El slider se queda con todo el alto libre de la columna. */
   .slider {
     display: flex;
     justify-content: center;
-    flex: 0 1 190px;
-    min-height: 110px;
-    padding: 6px 0;
+    flex: 1 1 0;
+    min-height: 120px;
+    padding: var(--space-2) 0;
   }
 
   .controls {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 14px 10px;
-  }
-
-  .percent {
-    font-size: 15px;
-    font-variant-numeric: tabular-nums;
+    justify-content: center;
+    padding: var(--space-1) var(--space-3) var(--space-3);
   }
 
   .mute {
     display: grid;
     place-items: center;
     width: 32px;
-    height: 28px;
-    border: 1px solid #323a44;
-    border-radius: 6px;
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
@@ -260,7 +278,7 @@
 
   .mute:hover {
     color: var(--text);
-    border-color: #46505c;
+    border-color: var(--border-hover);
   }
 
   .mute:focus-visible {
@@ -268,22 +286,29 @@
     outline-offset: 1px;
   }
 
+  /* Rojo suave cuando está silenciado. */
   .mute.on {
-    border-color: #e5484d;
-    background: color-mix(in srgb, #e5484d 18%, transparent);
-    color: #ff8589;
+    border-color: color-mix(in srgb, var(--danger) 70%, transparent);
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    color: var(--danger-text);
   }
 
+  .mute.on:hover {
+    background: color-mix(in srgb, var(--danger) 24%, transparent);
+    color: var(--danger-text);
+  }
+
+  /* Altura fija abajo; con muchas apps, scroll dentro de la zona. */
   .zone {
-    flex: 1 1 0;
+    flex: 0 0 140px;
     display: flex;
     flex-direction: column;
-    min-height: 72px;
-    margin: 0 8px 8px;
-    padding: 8px;
-    border: 1px solid transparent;
-    border-top-color: #2f3640;
-    border-radius: 6px;
+    min-height: 0;
+    margin: 0 var(--space-2) var(--space-2);
+    padding: var(--space-2);
+    /* Borde punteado tenue que se ilumina al arrastrar algo encima. */
+    border: 1px dashed rgb(255 255 255 / 0.09);
+    border-radius: var(--radius-control);
     transition:
       background 120ms,
       border-color 120ms;
@@ -295,7 +320,7 @@
   }
 
   h3 {
-    margin: 0 0 8px;
+    margin: 0 0 var(--space-2);
     color: var(--text-secondary);
     font-size: 11px;
     font-weight: 600;
@@ -308,10 +333,9 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
+    gap: var(--space-2);
     min-height: 0;
     overflow-y: auto;
-    scrollbar-width: thin;
   }
 
   .slot {
@@ -320,7 +344,7 @@
 
   .empty {
     margin: 0;
-    color: #5d6673;
+    color: var(--text-faint);
     font-size: 12px;
   }
 </style>

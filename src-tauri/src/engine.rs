@@ -27,6 +27,7 @@ use crate::encode;
 use crate::logs;
 use crate::state::{
     self, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded, Master, Settings,
+    WindowState,
 };
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
@@ -51,12 +52,16 @@ const IGNORED_EXES: [&str; 1] = ["audiodg.exe"];
 /// devuelven al predeterminado y al 100 %: al cambiar de dispositivo, Windows
 /// le crea una sesión nueva con el volumen que recordaba (p. ej. el 30 % del canal).
 const RELEASE_GRACE: Duration = Duration::from_secs(10);
+/// Aviso si Windows no deja devolver las apps a su salida predeterminada.
+const RESET_ROUTES_FAILED: &str = "No se pudo devolver todas las apps al dispositivo predeterminado de Windows. Puedes hacerlo desde Configuración > Sonido > Mezclador de volumen.";
 
 /// Nombres de los eventos que recibe la interfaz.
 pub mod events {
     pub const SESSIONS_CHANGED: &str = "sessions-changed";
     pub const DEVICES_CHANGED: &str = "devices-changed";
     pub const LEVELS: &str = "levels";
+    /// Cambió el Maestro (también desde la bandeja). Payload: `Master`.
+    pub const MASTER_CHANGED: &str = "master-changed";
 }
 
 /// Hacia dónde manda el motor los eventos (en la app, la ventana de Tauri).
@@ -110,6 +115,21 @@ pub enum Request {
     GetAppIcon {
         exe: String,
     },
+    /// Desde la bandeja: silenciar o no el Maestro sin tocar su volumen.
+    SetMasterMuted {
+        muted: bool,
+    },
+    SetSettings {
+        settings: Settings,
+    },
+    /// Todas las apps al predeterminado de Windows y al 100 %, y sin asignar.
+    /// Devuelve el estado nuevo.
+    ResetAudio,
+    /// La ventana se movió o cambió de tamaño (se guarda con el resto).
+    SetWindowState {
+        state: WindowState,
+    },
+    GetWindowState,
 }
 
 pub type Reply = Result<Value, String>;
@@ -555,6 +575,41 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Request::SetMaster { volume, muted } => {
                 self.config.set_master(volume, muted)?;
                 self.apply_volumes();
+                self.emit_master();
+            }
+            Request::SetMasterMuted { muted } => {
+                self.config.master.muted = muted;
+                self.apply_volumes();
+                self.emit_master();
+            }
+            Request::SetSettings { settings } => self.config.settings = settings,
+            Request::SetWindowState { state } => {
+                if !state.is_plausible() {
+                    return Ok(Value::Null);
+                }
+                // Maximizada: se guarda solo eso y se conserva el tamaño normal,
+                // para que al restaurar vuelva a él.
+                // Sin tamaño normal guardado se toma el inicial de la ventana.
+                let next = match (state.maximized, self.config.window) {
+                    (true, Some(previous)) => WindowState {
+                        maximized: true,
+                        ..previous
+                    },
+                    (true, None) => return Ok(Value::Null),
+                    _ => state,
+                };
+                if self.config.window == Some(next) {
+                    return Ok(Value::Null);
+                }
+                self.config.window = Some(next);
+            }
+            Request::GetWindowState => {
+                return Ok(serde_json::to_value(self.config.window).unwrap_or(Value::Null));
+            }
+            Request::ResetAudio => {
+                self.reset_audio();
+                self.mark_dirty();
+                return Ok(self.state_json());
             }
             Request::SetChannelVolume { id, volume } => {
                 self.config.set_channel_volume(&id, volume)?;
@@ -604,6 +659,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
             }
             Request::ReorderChannels { ids } => self.config.reorder_channels(&ids)?,
             Request::SetLevelsEnabled { enabled } => {
+                // Al apagarlos, un último envío en cero: los medidores no se
+                // quedan con el nivel de antes ni animando con la ventana oculta.
+                if self.levels_enabled && !enabled {
+                    self.emit_silence();
+                }
                 self.levels_enabled = enabled;
                 return Ok(Value::Null);
             }
@@ -614,6 +674,44 @@ impl<'com, U: UiSink> Engine<'com, U> {
         }
         self.mark_dirty();
         Ok(Value::Null)
+    }
+
+    fn emit_master(&self) {
+        self.ui.emit(
+            events::MASTER_CHANGED,
+            serde_json::to_value(&self.config.master).unwrap_or(Value::Null),
+        );
+    }
+
+    /// "Restablecer audio de Windows": se borran las salidas fijadas de todas
+    /// las apps (también las que dejaron otros programas) y las apps de Mixer
+    /// vuelven al 100 % y a "Sin asignar". Los canales se conservan.
+    fn reset_audio(&mut self) {
+        if let Some(policy) = &self.policy
+            && let Err(e) = policy.clear_all()
+        {
+            logs::warn(&format!("No se pudo restablecer las salidas por app: {e}"));
+            let warning = RESET_ROUTES_FAILED.to_owned();
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
+        let exes: Vec<String> = std::mem::take(&mut self.config.assignments)
+            .into_keys()
+            .collect();
+        for exe in exes {
+            self.release_exe(&exe);
+        }
+        // Las que ya estaban sin asignar también vuelven al 100 %.
+        let others: BTreeSet<String> = self
+            .sessions
+            .values()
+            .filter_map(|t| t.session.exe.clone())
+            .collect();
+        for exe in others {
+            self.set_exe_volume(&exe, 1.0);
+        }
+        self.update_apps();
     }
 
     fn mark_dirty(&mut self) {
@@ -920,6 +1018,19 @@ impl<'com, U: UiSink> Engine<'com, U> {
         icon
     }
 
+    fn emit_silence(&self) {
+        let channels: BTreeMap<&str, f32> = self
+            .config
+            .channels
+            .iter()
+            .map(|c| (c.id.as_str(), 0.0))
+            .collect();
+        self.ui.emit(
+            events::LEVELS,
+            json!({ "channels": channels, "unassigned": 0.0 }),
+        );
+    }
+
     /// Nivel pico por canal (máximo de sus apps) y de las apps sin asignar.
     fn emit_levels(&self) {
         let mut channels: BTreeMap<&str, f32> = self
@@ -931,7 +1042,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
         let mut unassigned: f32 = 0.0;
         for tracked in self.sessions.values() {
             let session = &tracked.session;
-            let peak = session.peak().unwrap_or(0.0);
+            // Windows da el pico *antes* del volumen de la sesión: se escala
+            // por ese volumen (que ya incluye maestro × canal, o 0 si está en
+            // silencio) para que el medidor muestre lo que de verdad suena.
+            let peak = session.peak().unwrap_or(0.0) * session.volume().unwrap_or(1.0);
             let channel = session
                 .exe
                 .as_ref()

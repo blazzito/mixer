@@ -4,9 +4,11 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, MMDeviceEnumerator,
-    eConsole, eRender,
+    PKEY_AudioEndpoint_FormFactor, eConsole, eRender,
 };
-use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::StructuredStorage::{
+    PropVariantToStringAlloc, PropVariantToUInt32,
+};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 
 use std::marker::PhantomData;
@@ -24,6 +26,34 @@ pub struct DeviceInfo {
     pub id: String,
     /// Nombre visible, p. ej. "Altavoces (Realtek Audio)".
     pub name: String,
+    /// Tipo de salida (para el ícono de la interfaz).
+    pub kind: DeviceKind,
+}
+
+/// Tipo de salida según el "form factor" que Windows guarda del endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Headphones,
+    Speakers,
+    /// Pantalla o monitor (HDMI / DisplayPort).
+    Display,
+    /// Salida digital (S/PDIF, passthrough).
+    Digital,
+    Other,
+}
+
+impl DeviceKind {
+    /// Valores de `EndpointFormFactor` (mmdeviceapi.h).
+    fn from_form_factor(value: u32) -> Self {
+        match value {
+            3 | 5 | 6 => Self::Headphones, // Headphones, Headset, Handset
+            1 => Self::Speakers,
+            9 => Self::Display,     // DigitalAudioDisplayDevice
+            7 | 8 => Self::Digital, // UnknownDigitalPassthrough, SPDIF
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Envoltorio de `IMMDeviceEnumerator`. No es `Send`: se usa en el hilo que lo
@@ -78,6 +108,8 @@ impl<'com> DeviceEnumerator<'com> {
             .map(|(id, device)| {
                 Ok(DeviceInfo {
                     name: friendly_name(&device).unwrap_or_else(|_| id.clone()),
+                    kind: form_factor(&device)
+                        .map_or(DeviceKind::Other, DeviceKind::from_form_factor),
                     id,
                 })
             })
@@ -142,6 +174,17 @@ pub(crate) fn device_id(device: &IMMDevice) -> AudioResult<String> {
         return Err(AudioError::InvalidDeviceId(id));
     }
     Ok(id)
+}
+
+fn form_factor(device: &IMMDevice) -> AudioResult<u32> {
+    // SAFETY: `device` es válido; STGM_READ es acceso de solo lectura.
+    let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ctx("OpenPropertyStore")?;
+    // SAFETY: `store` es válido y la clave es una constante de Windows.
+    // El PROPVARIANT devuelto se libera solo (Drop llama a PropVariantClear).
+    let value = unsafe { store.GetValue(&PKEY_AudioEndpoint_FormFactor) }
+        .ctx("IPropertyStore::GetValue(FormFactor)")?;
+    // SAFETY: `value` es un PROPVARIANT inicializado; solo se lee.
+    unsafe { PropVariantToUInt32(&value) }.ctx("PropVariantToUInt32")
 }
 
 fn friendly_name(device: &IMMDevice) -> AudioResult<String> {

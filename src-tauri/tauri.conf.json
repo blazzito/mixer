@@ -15,12 +15,15 @@
       {
         "label": "main",
         "title": "Mixer",
-        "width": 1100,
-        "height": 560,
-        "minWidth": 640,
-        "minHeight": 480,
+        "width": 1320,
+        "height": 720,
+        "minWidth": 960,
+        "minHeight": 600,
+        "theme": "Dark",
         "center": true,
-        "backgroundColor": "#1b1f24"
+        "visible": false,
+        "transparent": true,
+        "windowEffects": { "effects": ["mica"] }
       }
     ],
     "security": {
@@ -31,6 +34,15 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "Mixer",
+    "shortDescription": "Mezclador de audio por canales para Windows 11",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Spanish"],
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

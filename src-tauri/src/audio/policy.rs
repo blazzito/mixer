@@ -187,6 +187,16 @@ impl<'com> AudioPolicy<'com> {
         hr.ok().ctx("GetPersistedDefaultAudioEndpoint")?;
         Ok(unpack_id(&value.to_string_lossy()))
     }
+
+    /// Borra la salida fijada de *todas* las apps: todas vuelven a usar el
+    /// predeterminado de Windows ("Restablecer audio de Windows").
+    pub fn clear_all(&self) -> AudioResult<()> {
+        // SAFETY: `factory` es válida (IID verificado por QueryInterface) y el
+        // método no recibe argumentos.
+        unsafe { self.factory.ClearAllPersistedApplicationDefaultEndpoints() }
+            .ok()
+            .ctx("ClearAllPersistedApplicationDefaultEndpoints")
+    }
 }
 
 /// `{0.0.0.00000000}.{guid}` -> `\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{guid}#{e6327cad-…}`.

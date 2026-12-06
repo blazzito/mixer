@@ -9,23 +9,31 @@
 
 #[allow(unsafe_code)]
 pub mod audio;
+pub mod autostart;
 pub mod commands;
 pub mod encode;
 pub mod engine;
 pub mod logs;
 pub mod state;
+pub mod tray;
 
 use serde_json::Value;
 use tauri::{Emitter, Manager};
 
-use crate::engine::{EngineHandle, UiSink};
-use crate::state::ConfigStore;
+use crate::engine::{EngineHandle, Request, UiSink, events};
+use crate::state::{ConfigStore, Settings};
+use crate::tray::Tray;
 
-/// Manda los eventos del motor a la ventana.
+/// Manda los eventos del motor a la ventana (y el silencio del Maestro a la bandeja).
 struct TauriUi(tauri::AppHandle);
 
 impl UiSink for TauriUi {
     fn emit(&self, event: &str, payload: Value) {
+        if event == events::MASTER_CHANGED
+            && let Some(tray) = self.0.try_state::<Tray>()
+        {
+            tray.set_muted(payload["muted"].as_bool().unwrap_or(false));
+        }
         let _ = self.0.emit(event, payload);
     }
 }
@@ -46,8 +54,13 @@ pub fn run() -> Result<(), String> {
     logs::init(dir.join("logs"));
     logs::install_panic_hook();
     let store = ConfigStore::new(dir);
+    let autostarted = std::env::args().any(|arg| arg == tray::AUTOSTART_ARG);
 
     let app = tauri::Builder::default()
+        // Primero: si ya hay un Mixer abierto, este avisa a aquel y termina.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app);
+        }))
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_master,
@@ -60,19 +73,78 @@ pub fn run() -> Result<(), String> {
             commands::delete_channel,
             commands::reorder_channels,
             commands::get_app_icon,
+            commands::reset_audio,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
+            // Estado inicial para la bandeja y el inicio con Windows.
+            let state = engine.requester().request(Request::GetState);
+            let loaded = state
+                .as_ref()
+                .ok()
+                .and_then(|s| serde_json::from_value::<Settings>(s["settings"].clone()).ok());
+            let muted = state
+                .as_ref()
+                .ok()
+                .and_then(|s| s["master"]["muted"].as_bool())
+                .unwrap_or(false);
+            // Si el motor no respondió no se toca el inicio con Windows: los
+            // valores por defecto podrían deshacer lo que eligió el usuario.
+            let settings = match loaded {
+                Some(mut settings) => {
+                    let actual = tray::reconcile_autostart(settings.start_with_windows);
+                    if actual != settings.start_with_windows {
+                        settings.start_with_windows = actual;
+                        engine.post(Request::SetSettings {
+                            settings: settings.clone(),
+                        });
+                    }
+                    settings
+                }
+                None => {
+                    logs::warn(
+                        "El motor no dio la config al arrancar; se usan valores por defecto",
+                    );
+                    Settings::default()
+                }
+            };
             app.manage(engine);
-            if let Some(window) = app.get_webview_window("main") {
-                let visible = window.is_visible().unwrap_or(false);
-                let minimized = window.is_minimized().unwrap_or(true);
-                sync_levels(&window, visible, minimized);
+
+            let handle = app.handle();
+            app.manage(tray::create(handle, &settings, muted)?);
+
+            let window_state = app
+                .state::<EngineHandle>()
+                .requester()
+                .request(Request::GetWindowState)
+                .ok()
+                .and_then(|value| serde_json::from_value::<state::WindowState>(value).ok())
+                .filter(state::WindowState::is_plausible);
+            if let Some(window_state) = window_state {
+                tray::restore_window(handle, window_state);
+            }
+
+            // La ventana arranca oculta (tauri.conf.json): se muestra salvo que
+            // Windows haya iniciado Mixer y la config pida empezar minimizado.
+            if !(autostarted && settings.start_minimized) {
+                tray::show_main(handle);
             }
             Ok(())
         })
         // Minimizar, restaurar, enfocar: decidir si se leen los niveles.
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Cerrar = ocultar en la bandeja. Para salir: "Salir" en la bandeja.
+                api.prevent_close();
+                tray::hide_main(window.app_handle());
+                return;
+            }
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+            ) {
+                tray::remember_window(window);
+            }
             if matches!(
                 event,
                 tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)

@@ -1,6 +1,7 @@
 <script lang="ts">
   // La píldora que sigue al puntero mientras se arrastra.
   import { drag } from "./drag.svelte";
+  import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
 
   const icon = $derived(drag.app ? (mixer.icons[drag.app.exe] ?? null) : null);
@@ -9,7 +10,9 @@
 {#if drag.app}
   <div class="ghost" style:--color={drag.color} style:left="{drag.x}px" style:top="{drag.y}px">
     {#if icon}
-      <img src={icon} alt="" width="16" height="16" />
+      <img src={icon} alt="" width="18" height="18" />
+    {:else}
+      <Icon name="app" size={16} />
     {/if}
     <span>{drag.app.name}</span>
   </div>
@@ -21,9 +24,9 @@
     z-index: 100;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 10px 0 6px;
+    gap: var(--space-2);
+    height: 30px;
+    padding: 0 var(--space-3) 0 var(--space-2);
     border: 1px solid var(--color);
     border-radius: var(--radius-pill);
     background: color-mix(in srgb, var(--color) 30%, var(--bg-column));
@@ -31,13 +34,15 @@
     font-size: 12.5px;
     white-space: nowrap;
     pointer-events: none;
-    box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+    box-shadow:
+      0 8px 22px rgb(0 0 0 / 0.5),
+      0 0 0 1px rgb(0 0 0 / 0.2);
     transform: scale(1.04);
     cursor: grabbing;
   }
 
   img {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
   }
 </style>

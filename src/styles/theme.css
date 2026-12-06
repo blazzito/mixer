@@ -7,14 +7,38 @@
   --text-secondary: #8a94a3;
   --meter: #2dd4a8;
   --master: #6b7cff;
+  --text-faint: #5d6673;
+  --on-accent: #111;
+  --border: #323a44;
+  --border-hover: #46505c;
+  --danger: #f05252;
+  --danger-text: #ff8a8a;
+  --warning: #f5a524;
+  --warning-text: #f6c56b;
+  --meter-mid: #f5c84b;
+  --meter-high: #f05252;
+  --muted-fill: #59616c;
+  --muted-fill-light: #7a828d;
+  --tooltip-bg: #0f1215;
+  --thumb-top: #fbfcfd;
+  --thumb-bottom: #d6dbe2;
+
+  /* Espaciado: múltiplos de 4 px. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
   --radius-column: 8px;
+  --radius-control: 6px;
   --radius-pill: 999px;
 
   color-scheme: dark;
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   font-size: 14px;
   color: var(--text);
-  background: var(--bg-window);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -29,11 +53,56 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: var(--bg-window);
+  /* Fondo semitransparente sobre el efecto Mica de Windows 11. */
+  background: rgb(27 31 36 / 0.72);
   user-select: none;
 }
 
 body.dragging,
 body.dragging * {
   cursor: grabbing !important;
+}
+
+/* Scrollbars: delgadas, oscuras y redondeadas; el pulgar solo se ve al pasar
+   el mouse por el contenedor. (Sin scrollbar-width/scrollbar-color, que en
+   Chromium anulan estos estilos.) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: transparent;
+}
+
+:hover::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.26);
+}
+
+/* Foco visible con teclado en todos los controles: anillo del color del
+   canal (cada columna define --color; fuera de ellas, el del Maestro). */
+:focus-visible {
+  outline: 2px solid var(--color, var(--master));
+  outline-offset: 2px;
+}
+
+/* "Reducir movimiento" de Windows: sin animaciones ni transiciones. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

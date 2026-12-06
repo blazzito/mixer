@@ -1,0 +1,299 @@
+//! Ícono de la bandeja y la ventana principal (mostrar, ocultar, inicio).
+//!
+//! Menú: Abrir Mixer · Silenciar todo · Iniciar con Windows · Iniciar
+//! minimizado · Restablecer audio de Windows… · Salir. Clic izquierdo en el
+//! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::autostart;
+use crate::engine::{EngineHandle, Request};
+use crate::logs;
+use crate::state::{Settings, WindowState};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, Window, Wry};
+
+/// Evento para la ventana: pedir confirmación antes de restablecer.
+pub const CONFIRM_RESET: &str = "confirm-reset";
+/// Argumento con el que Windows arranca Mixer al iniciar sesión.
+pub const AUTOSTART_ARG: &str = "--autostart";
+
+const MAIN_WINDOW: &str = "main";
+
+/// Lo que hay que actualizar de la bandeja cuando cambia el estado.
+pub struct Tray {
+    icon: TrayIcon<Wry>,
+    normal: Image<'static>,
+    muted: Image<'static>,
+    mute_item: CheckMenuItem<Wry>,
+    /// Último silencio mostrado: el Maestro avisa en cada cambio de volumen
+    /// y la bandeja solo se toca cuando cambia esto.
+    shown_muted: AtomicBool,
+}
+
+impl Tray {
+    /// Se llama desde el hilo del motor: no espera al hilo principal (la
+    /// bandeja se actualiza allí cuando pueda).
+    pub fn set_muted(&self, muted: bool) {
+        if self.shown_muted.swap(muted, Ordering::Relaxed) == muted {
+            return;
+        }
+        let image = if muted { &self.muted } else { &self.normal }.clone();
+        let (icon, item) = (self.icon.clone(), self.mute_item.clone());
+        let _ = self.icon.app_handle().run_on_main_thread(move || {
+            let _ = icon.set_icon(Some(image));
+            let _ = icon.set_tooltip(Some(if muted { "Mixer (silenciado)" } else { "Mixer" }));
+            let _ = item.set_checked(muted);
+        });
+    }
+}
+
+pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Result<Tray> {
+    let normal = app
+        .default_window_icon()
+        .map(|icon| icon.clone().to_owned())
+        .ok_or_else(|| tauri::Error::AssetNotFound("ícono de la app".into()))?;
+    let crossed = crossed_out(&normal);
+
+    let mute_item =
+        CheckMenuItem::with_id(app, "mute", "Silenciar todo", true, muted, None::<&str>)?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "Iniciar con Windows",
+        true,
+        settings.start_with_windows,
+        None::<&str>,
+    )?;
+    let minimized_item = CheckMenuItem::with_id(
+        app,
+        "minimized",
+        "Iniciar minimizado",
+        true,
+        settings.start_minimized,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "show", "Abrir Mixer", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &mute_item,
+            &PredefinedMenuItem::separator(app)?,
+            &autostart_item,
+            &minimized_item,
+            &MenuItem::with_id(
+                app,
+                "reset",
+                "Restablecer audio de Windows…",
+                true,
+                None::<&str>,
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?,
+        ],
+    )?;
+
+    let (mute, autostart, minimized) = (
+        mute_item.clone(),
+        autostart_item.clone(),
+        minimized_item.clone(),
+    );
+    let icon = TrayIconBuilder::with_id("main")
+        .icon(if muted {
+            crossed.clone()
+        } else {
+            normal.clone()
+        })
+        .tooltip(if muted { "Mixer (silenciado)" } else { "Mixer" })
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            "show" => show_main(app),
+            "mute" => {
+                // El check lo pone la respuesta del motor (`set_muted`): si el
+                // motor no está, no queda marcado algo que no pasó.
+                let muted = mute.is_checked().unwrap_or(false);
+                let _ = mute.set_checked(!muted);
+                post(app, Request::SetMasterMuted { muted });
+            }
+            "autostart" | "minimized" => {
+                let settings = Settings {
+                    start_with_windows: autostart.is_checked().unwrap_or(false),
+                    start_minimized: minimized.is_checked().unwrap_or(false),
+                };
+                if event.id().as_ref() == "autostart"
+                    && let Err(e) = set_autostart(settings.start_with_windows)
+                {
+                    logs::warn(&e);
+                    let _ = autostart.set_checked(!settings.start_with_windows);
+                    return;
+                }
+                post(app, Request::SetSettings { settings });
+            }
+            "reset" => {
+                show_main(app);
+                let _ = app.emit_to(MAIN_WINDOW, CONFIRM_RESET, ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(Tray {
+        icon,
+        normal,
+        muted: crossed,
+        mute_item,
+        shown_muted: AtomicBool::new(muted),
+    })
+}
+
+fn post(app: &AppHandle, request: Request) {
+    if let Some(engine) = app.try_state::<EngineHandle>() {
+        engine.post(request);
+    }
+}
+
+/// El usuario cambió "Iniciar con Windows". En desarrollo no se toca el
+/// registro: registraría el .exe de `target\debug`.
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    autostart::set(enabled)
+}
+
+/// Al arrancar: la opción según la config y lo que decidió el usuario en
+/// Windows (ver `autostart::reconcile`). En desarrollo, lo que diga la config.
+pub fn reconcile_autostart(wanted: bool) -> bool {
+    if cfg!(debug_assertions) {
+        return wanted;
+    }
+    autostart::reconcile(wanted).unwrap_or_else(|e| {
+        logs::warn(&e);
+        wanted
+    })
+}
+
+// --- Ventana -------------------------------------------------------------------
+
+/// Muestra, restaura y enfoca la ventana principal.
+pub fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        crate::sync_levels(app, true, false);
+    }
+}
+
+/// Cerrar la ventana solo la oculta: Mixer sigue en la bandeja.
+pub fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+        crate::sync_levels(app, false, false);
+    }
+}
+
+/// Pone la ventana donde estaba, si ese sitio sigue en algún monitor
+/// conectado (si no, queda centrada con el tamaño inicial).
+pub fn restore_window(app: &AppHandle, state: WindowState) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    // Basta con que la franja de la barra de título caiga en un monitor.
+    let on_screen = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .any(|monitor| {
+            let (pos, size) = (monitor.position(), monitor.size());
+            let right = pos
+                .x
+                .saturating_add(i32::try_from(size.width).unwrap_or(i32::MAX));
+            let bottom = pos
+                .y
+                .saturating_add(i32::try_from(size.height).unwrap_or(i32::MAX));
+            state.x.saturating_add(120) > pos.x
+                && state.x < right.saturating_sub(120)
+                && state.y >= pos.y.saturating_sub(8)
+                && state.y < bottom.saturating_sub(40)
+        });
+    if !on_screen {
+        return;
+    }
+    // Primero la posición: si el monitor tiene otra escala, Windows reajusta
+    // el tamaño al llegar, y el tamaño guardado se pone después.
+    let _ = window.set_position(PhysicalPosition::new(state.x, state.y));
+    let _ = window.set_size(PhysicalSize::new(state.width, state.height));
+    if state.maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// Manda al motor la geometría actual (él la guarda con retardo, junto al
+/// resto de la config). Minimizada u oculta no se guarda.
+pub fn remember_window<R: Runtime>(window: &Window<R>) {
+    if window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    let state = WindowState {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized().unwrap_or(false),
+    };
+    if let Some(engine) = window.try_state::<EngineHandle>() {
+        engine.post(Request::SetWindowState { state });
+    }
+}
+
+// --- Ícono tachado ---------------------------------------------------------------
+
+/// Copia del ícono con una barra roja en diagonal (con borde oscuro para que
+/// se vea sobre barras de tareas claras u oscuras).
+fn crossed_out(icon: &Image<'_>) -> Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let mut rgba = icon.rgba().to_vec();
+    let size = width.min(height) as f32;
+    let (bar, border) = (size * 0.09, size * 0.05);
+    let (start, end) = (size * 0.12, size * 0.88);
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (i as u32 % width) as f32 + 0.5;
+        let y = (i as u32 / width) as f32 + 0.5;
+        // Distancia a la diagonal de arriba-izquierda a abajo-derecha.
+        let along = (x + y) / 2.0;
+        if along < start || along > end {
+            continue;
+        }
+        let distance = (x - y).abs() / std::f32::consts::SQRT_2;
+        let color: Option<[u8; 4]> = if distance <= bar {
+            Some([0xE5, 0x48, 0x4D, 0xFF])
+        } else if distance <= bar + border {
+            Some([0x11, 0x13, 0x16, 0xFF])
+        } else {
+            None
+        };
+        if let Some(color) = color {
+            pixel.copy_from_slice(&color);
+        }
+    }
+    Image::new_owned(rgba, width, height)
+}

@@ -22,6 +22,7 @@ pub const NAMES: &[&str] = &[
     "delete_channel",
     "reorder_channels",
     "get_app_icon",
+    "reset_audio",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -102,6 +103,13 @@ pub async fn reorder_channels(engine: State<'_, EngineHandle>, ids: Vec<String>)
 #[tauri::command]
 pub async fn get_app_icon(engine: State<'_, EngineHandle>, exe: String) -> Reply {
     call(engine, Request::GetAppIcon { exe }).await
+}
+
+/// "Restablecer audio de Windows" (la ventana lo pide tras confirmar).
+/// Devuelve el estado nuevo.
+#[tauri::command]
+pub async fn reset_audio(engine: State<'_, EngineHandle>) -> Reply {
+    call(engine, Request::ResetAudio).await
 }
 
 #[cfg(test)]

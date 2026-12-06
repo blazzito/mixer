@@ -20,9 +20,12 @@ export interface Channel {
   connected: boolean;
 }
 
+export type DeviceKind = "headphones" | "speakers" | "display" | "digital" | "other";
+
 export interface Device {
   id: string;
   name: string;
+  kind: DeviceKind;
 }
 
 export interface AppInfo {
@@ -86,6 +89,8 @@ export const api = {
   reorderChannels: (ids: string[]) => invoke("reorder_channels", { ids }),
   /** Ícono como `data:image/png;base64,...`, o null si no se pudo leer. */
   getAppIcon: (exe: string) => invoke<string | null>("get_app_icon", { exe }),
+  /** Todas las apps al predeterminado y al 100 %, sin asignar. Devuelve el estado nuevo. */
+  resetAudio: () => invoke<MixerState>("reset_audio"),
 };
 
 export const events = {
@@ -95,4 +100,9 @@ export const events = {
     listen<DevicesPayload>("devices-changed", (e) => cb(e.payload)),
   onLevels: (cb: (payload: LevelsPayload) => void): Promise<UnlistenFn> =>
     listen<LevelsPayload>("levels", (e) => cb(e.payload)),
+  /** El Maestro cambió (p. ej. "Silenciar todo" en la bandeja). */
+  onMaster: (cb: (master: Master) => void): Promise<UnlistenFn> =>
+    listen<Master>("master-changed", (e) => cb(e.payload)),
+  /** La bandeja pide confirmar "Restablecer audio de Windows". */
+  onConfirmReset: (cb: () => void): Promise<UnlistenFn> => listen("confirm-reset", () => cb()),
 };

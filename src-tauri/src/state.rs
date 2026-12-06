@@ -56,6 +56,33 @@ pub struct Config {
     pub pending_release: BTreeSet<String>,
     #[serde(default)]
     pub settings: Settings,
+    /// Tamaño y posición de la ventana (se guardan aquí y no con el plugin
+    /// window-state, que escribiría fuera de %APPDATA%\Mixer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+}
+
+/// Geometría de la ventana en píxeles físicos: posición exterior y tamaño interior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl WindowState {
+    /// Valores razonables (lo demás se ignora y la ventana sale centrada).
+    pub fn is_plausible(&self) -> bool {
+        let coord = -32_000..=32_000;
+        let side = 200..=16_384;
+        coord.contains(&self.x)
+            && coord.contains(&self.y)
+            && side.contains(&self.width)
+            && side.contains(&self.height)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +146,7 @@ impl Default for Config {
             assignments: BTreeMap::new(),
             pending_release: BTreeSet::new(),
             settings: Settings::default(),
+            window: None,
         }
     }
 }

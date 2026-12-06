@@ -194,10 +194,10 @@
   .card {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--space-4);
     width: 340px;
-    padding: 16px;
-    border: 1px solid #323a44;
+    padding: var(--space-4);
+    border: 1px solid var(--border);
     border-top: 3px solid var(--color);
     border-radius: 10px;
     background: var(--bg-column);
@@ -207,7 +207,7 @@
   header {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-3);
   }
 
   .badge {
@@ -215,7 +215,7 @@
     place-items: center;
     width: 28px;
     height: 28px;
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--color) 18%, transparent);
     color: var(--color);
   }
@@ -231,7 +231,7 @@
   fieldset {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-2);
     margin: 0;
     padding: 0;
     border: none;
@@ -240,7 +240,7 @@
   .field > span,
   legend {
     padding: 0;
-    margin-bottom: 6px;
+    margin-bottom: var(--space-2);
     color: var(--text-secondary);
     font-size: 11px;
     font-weight: 600;
@@ -250,9 +250,9 @@
 
   input[type="text"] {
     height: 34px;
-    padding: 0 10px;
-    border: 1px solid #323a44;
-    border-radius: 6px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
     background: var(--bg-header);
     color: var(--text);
     font: inherit;
@@ -265,11 +265,11 @@
   }
 
   input.invalid {
-    border-color: #e5484d;
+    border-color: var(--danger);
   }
 
   small {
-    color: #ff8589;
+    color: var(--danger-text);
     font-size: 11.5px;
   }
 
@@ -277,7 +277,7 @@
   .icons {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 8px;
+    gap: var(--space-2);
   }
 
   .icons {
@@ -310,14 +310,14 @@
   }
 
   .custom {
-    border: 1px dashed #4a5360;
+    border: 1px dashed var(--border-hover);
     background: transparent;
   }
 
   .custom.selected {
     border-style: solid;
     background: var(--color);
-    color: #111;
+    color: var(--on-accent);
   }
 
   .custom input {
@@ -333,15 +333,15 @@
     display: grid;
     place-items: center;
     height: 36px;
-    border: 1px solid #323a44;
-    border-radius: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
     background: transparent;
     color: var(--text-secondary);
   }
 
   .icon:hover {
     color: var(--text);
-    border-color: #46505c;
+    border-color: var(--border-hover);
   }
 
   .icon.selected {
@@ -360,26 +360,26 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding-top: 4px;
+    gap: var(--space-2);
+    padding-top: var(--space-1);
   }
 
   .delete {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-2);
     height: 32px;
-    padding: 0 10px;
-    border: 1px solid #4a2a2d;
-    border-radius: 6px;
+    padding: 0 var(--space-3);
+    border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+    border-radius: var(--radius-control);
     background: transparent;
-    color: #ff8589;
+    color: var(--danger-text);
   }
 
   .delete:hover,
   .delete.confirming {
-    border-color: #e5484d;
-    background: color-mix(in srgb, #e5484d 18%, transparent);
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 18%, transparent);
   }
 
   .hint {
@@ -392,18 +392,18 @@
   .done {
     margin-left: auto;
     height: 32px;
-    padding: 0 16px;
+    padding: 0 var(--space-4);
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background: var(--color);
-    color: #111;
+    color: var(--on-accent);
     font-weight: 600;
   }
 
   .ghost {
     display: grid;
     place-items: center;
-    padding: 4px;
+    padding: var(--space-1);
     border: none;
     border-radius: 4px;
     background: transparent;

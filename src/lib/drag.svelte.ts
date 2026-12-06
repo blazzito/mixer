@@ -5,6 +5,7 @@ import { cubicOut } from "svelte/easing";
 import type { TransitionConfig } from "svelte/transition";
 import type { AppInfo } from "./api";
 import { mixer, UNASSIGNED } from "./mixer.svelte";
+import { motionMs } from "./motion";
 
 /** Movimiento mínimo (px) para que un clic se convierta en arrastre. */
 const DRAG_THRESHOLD = 4;
@@ -95,7 +96,7 @@ class Drag {
     const dx = landing.x - rect.left;
     const dy = landing.y - rect.top;
     return {
-      duration: DROP_MS,
+      duration: motionMs(DROP_MS),
       easing: cubicOut,
       css: (_t, u) => `transform: translate(${dx * u}px, ${dy * u}px)`,
     };

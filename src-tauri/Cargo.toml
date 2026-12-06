@@ -16,7 +16,13 @@ path = "src/lib.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+# Una sola instancia: abrir Mixer otra vez enfoca la ventana existente.
+tauri-plugin-single-instance = "2"
+# Iniciar con Windows: el valor Run de HKCU (src/autostart.rs). Es la API
+# segura de registro de Microsoft (familia windows-rs); ya estaba en Cargo.lock
+# como dependencia del plugin autostart, que se quitó porque podía escribir en HKLM.
+windows-registry = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

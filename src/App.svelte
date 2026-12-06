@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import ChannelEditor from "./lib/ChannelEditor.svelte";
+  import ResetDialog from "./lib/ResetDialog.svelte";
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
@@ -10,10 +11,13 @@
   import Icon from "./lib/Icon.svelte";
   import { iconOrDefault } from "./lib/icons";
   import { MAX_CHANNELS, mixer, UNASSIGNED } from "./lib/mixer.svelte";
+  import { motionMs, reducedMotion } from "./lib/motion";
   import { reorder } from "./lib/reorder.svelte";
 
   const MASTER_COLOR = "#6b7cff";
   const MOVE_MS = 150;
+
+  const unassigned = $derived(mixer.unassigned());
 
   /** Canal abierto en el editor. */
   let editing = $state<string | null>(null);
@@ -31,7 +35,10 @@
     if (id === null) return;
     editing = id;
     // Que se vea la columna nueva aunque haya scroll horizontal.
-    requestAnimationFrame(() => board?.scrollTo({ left: board.scrollWidth, behavior: "smooth" }));
+    requestAnimationFrame(() => board?.scrollTo({
+        left: board.scrollWidth,
+        behavior: reducedMotion() ? "auto" : "smooth",
+      }));
   }
 
   /** El Maestro escala todo: su medidor muestra el pico más alto. */
@@ -53,8 +60,14 @@
 {#if mixer.data}
   {@const data = mixer.data}
   <div class="app">
-    {#if data.warnings.length > 0}
+    {#if data.warnings.length > 0 || data.devices.length === 0}
       <div class="warnings">
+        {#if data.devices.length === 0}
+          <div class="warning" role="status">
+            <Icon name="warning" size={15} />
+            <span>No hay salidas de audio conectadas. Conecta unos altavoces o auriculares.</span>
+          </div>
+        {/if}
         {#each data.warnings as warning, i (i)}
           <div class="warning" role="status">
             <Icon name="warning" size={15} />
@@ -77,19 +90,41 @@
         level={masterLevel}
         zone={UNASSIGNED}
         zoneTitle="Sin asignar"
-        apps={mixer.appsIn(null)}
+        emptyText={unassigned.silent.length > 0
+          ? "Ninguna app sin asignar está sonando"
+          : "Aquí aparecen las apps cuando reproducen sonido"}
+        apps={unassigned.shown}
         onvolume={(v) => mixer.setMasterVolume(v)}
         onmute={() => mixer.toggleMasterMute()}
       >
+        {#snippet zoneFooter()}
+          {#if unassigned.silent.length > 0}
+            <button
+              type="button"
+              class="silent-toggle"
+              title={unassigned.silent.map((a) => a.name).join(", ")}
+              onclick={() => (mixer.showSilent = true)}
+            >
+              +{unassigned.silent.length} en silencio
+            </button>
+          {:else if mixer.showSilent}
+            <button type="button" class="silent-toggle" onclick={() => (mixer.showSilent = false)}>
+              Ocultar las que no suenan
+            </button>
+          {/if}
+        {/snippet}
         {#snippet device()}
-          <div class="default-device" title="Salida predeterminada de Windows">
-            {mixer.defaultDeviceName() ?? "Sin salida predeterminada"}
+          <div
+            class="default-device"
+            title="Salida predeterminada de Windows: {mixer.defaultDeviceName() ?? 'ninguna'}"
+          >
+            Todos los canales
           </div>
         {/snippet}
       </Column>
 
       {#each data.channels as channel (channel.id)}
-        <div class="slot" animate:flip={{ duration: MOVE_MS }}>
+        <div class="slot" animate:flip={{ duration: motionMs(MOVE_MS) }}>
         <Column
           title={channel.name}
           icon={iconOrDefault(channel.icon)}
@@ -120,7 +155,7 @@
         onclick={addChannel}
       >
         <Icon name="plus" size={18} />
-        <span>Añadir</span>
+        <span class="add-label">Añadir canal</span>
       </button>
     </main>
 
@@ -128,6 +163,10 @@
       {#key editingChannel.id}
         <ChannelEditor channel={editingChannel} onclose={() => (editing = null)} />
       {/key}
+    {/if}
+
+    {#if mixer.confirmingReset}
+      <ResetDialog />
     {/if}
   </div>
 {:else if mixer.loadError}
@@ -157,33 +196,37 @@
   .board {
     flex: 1;
     display: flex;
-    gap: 12px;
+    gap: var(--space-3);
     min-height: 0;
-    padding: 16px;
+    padding: var(--space-4);
     overflow-x: auto;
     overflow-y: hidden;
-    scrollbar-width: thin;
-    scrollbar-color: #3a424d transparent;
   }
 
+  /* Las columnas se reparten el ancho (200-260 px); solo si no caben aparece
+     el scroll horizontal. */
   .slot {
     display: flex;
-    flex: none;
+    flex: 1 1 200px;
+    min-width: 200px;
+    max-width: 260px;
   }
 
+  /* Columna "Añadir": discreta; al pasar el mouse se ilumina y dice qué hace. */
   .add {
-    flex: 0 0 64px;
+    flex: 0 0 48px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    border: 1px dashed #3a424d;
+    gap: var(--space-3);
+    padding: 0;
+    border: 1px dashed rgb(255 255 255 / 0.08);
     border-radius: var(--radius-column);
     background: transparent;
-    color: var(--text-secondary);
+    color: rgb(255 255 255 / 0.3);
     font: inherit;
-    font-size: 12px;
+    font-size: 11px;
     cursor: pointer;
     transition:
       color 120ms,
@@ -191,17 +234,26 @@
       background 120ms;
   }
 
-  .add span {
+  .add-label {
     writing-mode: vertical-rl;
     transform: rotate(180deg);
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 120ms;
   }
 
-  .add:hover:not(:disabled) {
-    border-color: var(--master);
+  .add:hover:not(:disabled),
+  .add:focus-visible {
+    border-color: color-mix(in srgb, var(--master) 70%, transparent);
     background: color-mix(in srgb, var(--master) 8%, transparent);
     color: var(--text);
+  }
+
+  .add:hover:not(:disabled) .add-label,
+  .add:focus-visible .add-label {
+    opacity: 1;
   }
 
   .add:focus-visible {
@@ -214,11 +266,29 @@
     cursor: default;
   }
 
+  .silent-toggle {
+    display: inline;
+    padding: var(--space-1) var(--space-1);
+    margin-left: -4px;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+  }
+
+  .silent-toggle:hover {
+    color: var(--text);
+  }
+
+  .silent-toggle:focus-visible {
+    outline: 2px solid var(--master);
+    outline-offset: 1px;
+  }
+
   .default-device {
     display: flex;
     align-items: center;
     height: 32px;
-    padding: 0 10px;
+    padding: 0 var(--space-3);
     overflow: hidden;
     border: 1px solid transparent;
     color: var(--text-secondary);
@@ -230,19 +300,19 @@
   .warnings {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 16px 0;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4) 0;
   }
 
   .warning {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid #5c4a1f;
-    border-radius: 6px;
-    background: #2b2618;
-    color: #f6d58b;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--warning) 10%, var(--bg-window));
+    color: var(--warning-text);
     font-size: 12.5px;
   }
 
@@ -253,7 +323,7 @@
   button {
     display: grid;
     place-items: center;
-    padding: 4px;
+    padding: var(--space-1);
     border: none;
     border-radius: 4px;
     background: transparent;
@@ -266,7 +336,7 @@
   }
 
   .status {
-    margin: 24px;
+    margin: var(--space-6);
     color: var(--text-secondary);
   }
 
@@ -277,13 +347,13 @@
     z-index: 50;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-3);
     max-width: 80vw;
-    padding: 8px 8px 8px 14px;
-    border: 1px solid #6b2a2d;
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
     border-radius: 8px;
-    background: #2d1a1c;
-    color: #ffb3b5;
+    background: color-mix(in srgb, var(--danger) 12%, var(--bg-window));
+    color: var(--danger-text);
     font-size: 13px;
     transform: translateX(-50%);
     box-shadow: 0 6px 18px rgb(0 0 0 / 0.4);

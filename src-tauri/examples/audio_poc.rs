@@ -51,7 +51,7 @@ fn list_devices(devices: &DeviceEnumerator) -> Result<(), String> {
         } else {
             " "
         };
-        println!("{mark} {}  {}", d.id, d.name);
+        println!("{mark} {}  {}  [{:?}]", d.id, d.name, d.kind);
     }
     println!("(* = predeterminado de Windows)");
     Ok(())
