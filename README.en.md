@@ -13,7 +13,8 @@ The interface is in Spanish.
 ## Features
 
 - **Channels** with their own volume, mute and output device. Three sample channels are included (En juego, Chat, Medios); you can create, rename, recolor, reorder and delete them.
-- **Master**: the Windows volume and mute of the default output device. It stays in sync with Windows both ways: if you change it with a volume dial or the volume keys, Mixer follows. Channels that play on another device are not affected by it.
+- **Master**: the Windows volume and mute of the default output device. It stays in sync with Windows both ways: if you change it with a volume dial or the volume keys (with no channel marked for the dial), Mixer follows. Channels that play on another device are not affected by it.
+- **Volume dial to a channel**: with a channel's knob button, your headset's or keyboard's volume dial (the volume keys) moves that channel instead of the Windows volume. Click again to give it back to the Master.
 - **Microphone**: a column with the Windows default microphone (you can switch it from there), its volume and mute, a level meter, "Listen to this device", and the apps that are using it, which light up while they receive your voice.
 - **Drag apps** that are playing audio from one channel to another (or back to "Sin asignar", unassigned). Mixer remembers each app's channel by its executable.
 - **Level meters** per channel, for the Master and for the microphone (only while the window is visible).
@@ -46,6 +47,7 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 - **No administrator rights, drivers or services.** It does not install virtual audio devices.
 - **Does not touch other processes:** no code injection, no reading their memory. For each app it only queries its executable path (with `PROCESS_QUERY_LIMITED_INFORMATION`) to show its name and icon.
 - **Does not record audio.** The meters only read the peak level that Windows exposes.
+- **Only the volume keys.** For the dial to move a channel, Mixer registers volume up, volume down and mute as Windows hotkeys (`RegisterHotKey`) only while a channel is marked. Windows only tells it about those three keys: Mixer never sees any other key. It lives in [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Microphone opened without reading the audio.** Windows only computes a microphone's level while something has it open. So, while the Mixer window is focused, Mixer opens it without ever requesting the audio samples: it cannot hear, record or save anything. Windows then shows its "microphone in use" icon. Microphones that Windows reports as Bluetooth are not opened, because that would switch the headset to call mode.
 - **Undocumented interface:** to send each app to an output device, Mixer uses `IAudioPolicyConfigFactory`, an undocumented Windows interface. This is the same approach used by other open-source tools such as EarTrumpet. All of its use is isolated in [`src-tauri/src/audio/policy.rs`](src-tauri/src/audio/policy.rs). To change the default microphone and "Listen to this device" it uses another one, `IPolicyConfig` (the one behind the Windows Sound control panel), isolated in [`src-tauri/src/audio/device_policy.rs`](src-tauri/src/audio/device_policy.rs).
 - The app's web UI has no access to files, shell, network or opening links: only to Mixer's own commands ([`capabilities/default.json`](src-tauri/capabilities/default.json)).

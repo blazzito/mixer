@@ -16,6 +16,7 @@ pub mod notify;
 pub mod policy;
 pub mod process;
 pub mod sessions;
+pub mod volume_keys;
 
 pub use com::ComThread;
 pub use error::AudioError;

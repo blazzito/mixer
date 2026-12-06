@@ -30,6 +30,7 @@ fn main() {
         "set_mic_volume",
         "set_mic_mute",
         "set_mic_listen",
+        "set_dial_channel",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

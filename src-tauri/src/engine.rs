@@ -26,6 +26,7 @@ use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream
 use crate::audio::notify::{AudioEvent, EventSink};
 use crate::audio::policy::AudioPolicy;
 use crate::audio::sessions::{AudioSession, DeviceSessions, SessionWatch};
+use crate::audio::volume_keys::{VolumeKey, VolumeKeys};
 use crate::audio::{icons, process};
 use crate::encode;
 use crate::logs;
@@ -60,6 +61,8 @@ const MIC_POLICY_UNAVAILABLE: &str =
     "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
 const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
 const NO_MIC: &str = "No hay ningún micrófono conectado.";
+const DIAL_FAILED: &str =
+    "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.";
 const NO_OUTPUT: &str = "No hay ninguna salida de audio predeterminada.";
 const MASTER_CHANGE_FAILED: &str =
     "Windows no dejó cambiar el volumen de la salida predeterminada.";
@@ -76,6 +79,8 @@ pub mod events {
     pub const MASTER_CHANGED: &str = "master-changed";
     /// Cambió algo del micrófono (dispositivo, volumen, apps…). Payload: `MicView`.
     pub const MIC_CHANGED: &str = "mic-changed";
+    /// El dial movió un canal. Payload: `{ id, volume, muted }`.
+    pub const CHANNEL_CHANGED: &str = "channel-changed";
 }
 
 /// Hacia dónde manda el motor los eventos (en la app, la ventana de Tauri).
@@ -167,6 +172,10 @@ pub enum Request {
     },
     /// Vuelve a mandar el estado del Maestro (la bandeja, al crearse).
     EmitMaster,
+    /// Canal que mueven las teclas de volumen (el dial), o ninguno.
+    SetDialChannel {
+        id: Option<String>,
+    },
     /// La ventana ganó o perdió el foco.
     SetWindowFocused {
         focused: bool,
@@ -333,6 +342,8 @@ struct StateView<'a> {
     settings: &'a Settings,
     /// Novedades de esta versión si se abre por primera vez tras actualizar.
     update_notes: Option<NotesView>,
+    /// Canal que mueve el dial (las teclas de volumen), si hay uno.
+    dial_channel_id: Option<&'a str>,
     /// `false` si Windows no deja cambiar la salida por app (solo volúmenes).
     policy_available: bool,
     mic: MicView<'a>,
@@ -485,6 +496,8 @@ struct Engine<'com, U: UiSink> {
     /// Sesiones activas de apps en el micrófono elegido (sin la de Mixer).
     mic_sessions: Vec<AudioSession<'com>>,
     mic_apps: Vec<MicAppView>,
+    /// Atajos de las teclas de volumen: solo con un canal marcado para el dial.
+    volume_keys: Option<VolumeKeys>,
 }
 
 impl<'com, U: UiSink> Engine<'com, U> {
@@ -548,6 +561,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             window_focused: false,
             mic_sessions: Vec::new(),
             mic_apps: Vec::new(),
+            volume_keys: None,
         };
         engine.refresh_devices();
         engine.refresh_inputs();
@@ -555,6 +569,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
         if engine.config.fold_legacy_master() {
             // Config de una 0.1.x: su Maestro pasa a los canales (ver state.rs).
             engine.mark_dirty();
+        }
+        if engine.config.drop_stale_dial_channel() {
+            engine.mark_dirty();
+        }
+        if let Err(e) = engine.sync_volume_keys() {
+            engine.warnings.push(e.to_string());
         }
         engine.apply_all();
         engine.update_apps();
@@ -612,6 +632,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Msg::Audio(AudioEvent::InputsChanged) => pending.inputs = true,
             Msg::Audio(AudioEvent::OutputVolumeChanged) => pending.master = true,
             Msg::Audio(AudioEvent::MicChanged) => pending.mic = true,
+            // Al momento, no por lotes: cada paso del dial cuenta.
+            Msg::Audio(AudioEvent::VolumeKey(key)) => self.volume_key(key),
             Msg::Shutdown => return false,
         }
         true
@@ -860,6 +882,15 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     self.release_exe(&exe);
                 }
                 self.update_apps();
+                // Si era el del dial, los atajos se quitan.
+                let _ = self.sync_volume_keys();
+            }
+            Request::SetDialChannel { id } => {
+                self.config.set_dial_channel(id)?;
+                if let Err(e) = self.sync_volume_keys() {
+                    self.config.dial_channel = None;
+                    return Err(e);
+                }
             }
             Request::ReorderChannels { ids } => self.config.reorder_channels(&ids)?,
             Request::SetLevelsEnabled { enabled } => {
@@ -966,6 +997,49 @@ impl<'com, U: UiSink> Engine<'com, U> {
             logs::warn(&format!("No se pudo cambiar el volumen del micrófono: {e}"));
             ConfigError::Audio(MIC_CHANGE_FAILED)
         })
+    }
+
+    /// Con un canal marcado para el dial, los atajos de las teclas de volumen
+    /// registrados; sin canal, quitados (Windows las maneja como siempre).
+    fn sync_volume_keys(&mut self) -> Result<(), ConfigError> {
+        if self.config.dial_channel.is_none() {
+            self.volume_keys = None;
+            return Ok(());
+        }
+        if self.volume_keys.is_some() {
+            return Ok(());
+        }
+        let sink = self.sink.clone();
+        match VolumeKeys::start(Arc::new(move |key| sink(AudioEvent::VolumeKey(key)))) {
+            Ok(keys) => {
+                self.volume_keys = Some(keys);
+                Ok(())
+            }
+            Err(e) => {
+                logs::warn(&e);
+                Err(ConfigError::Audio(DIAL_FAILED))
+            }
+        }
+    }
+
+    /// Una tecla de volumen: mueve el canal del dial y lo avisa a la interfaz.
+    fn volume_key(&mut self, key: VolumeKey) {
+        let up = match key {
+            VolumeKey::Up => Some(true),
+            VolumeKey::Down => Some(false),
+            VolumeKey::Mute => None,
+        };
+        let Some(id) = self.config.dial_step(up) else {
+            return;
+        };
+        self.apply_channel_volumes(&id);
+        self.mark_dirty();
+        if let Some(channel) = self.config.channel(&id) {
+            self.ui.emit(
+                events::CHANNEL_CHANGED,
+                json!({ "id": channel.id, "volume": channel.volume, "muted": channel.muted }),
+            );
+        }
     }
 
     /// Aplica un cambio al volumen de Windows de la salida predeterminada.
@@ -1647,6 +1721,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
+            dial_channel_id: self.config.dial_channel.as_deref(),
             update_notes: (self.config.last_version.as_deref() != Some(CURRENT_VERSION)).then(
                 || NotesView {
                     version: CURRENT_VERSION,

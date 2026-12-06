@@ -39,6 +39,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",               # OpenProcess, QueryFullProcessImageNameW
     "Win32_System_Variant",
     "Win32_System_WinRT",                   # RoGetActivationFactory
+    "Win32_UI_Input_KeyboardAndMouse",      # RegisterHotKey (dial)
     "Win32_UI_Shell",                       # ExtractIconExW
     "Win32_UI_Shell_PropertiesSystem",      # IPropertyStore
     "Win32_UI_WindowsAndMessaging",         # GetIconInfo, DestroyIcon

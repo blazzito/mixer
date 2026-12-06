@@ -163,6 +163,11 @@
           onmute={() => mixer.toggleChannelMute(channel.id)}
           channelId={channel.id}
           onedit={() => (editing = channel.id)}
+          dial={{
+            on: data.dialChannelId === channel.id,
+            ontoggle: () =>
+              mixer.setDialChannel(data.dialChannelId === channel.id ? null : channel.id),
+          }}
         >
           {#snippet device()}
             <DeviceSelect {channel} />

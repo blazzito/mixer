@@ -91,6 +91,8 @@ export interface MixerState {
   settings: Settings;
   updateNotes: UpdateNotes | null;
   policyAvailable: boolean;
+  /** Canal que mueve el dial (las teclas de volumen), o null. */
+  dialChannelId: string | null;
   mic: MicState;
   warnings: string[];
 }
@@ -172,6 +174,8 @@ export const api = {
   setMicVolume: (volume: number) => invoke("set_mic_volume", { volume }),
   setMicMute: (muted: boolean) => invoke("set_mic_mute", { muted }),
   setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),
+  /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */
+  setDialChannel: (id: string | null) => invoke("set_dial_channel", { id }),
 };
 
 export const events = {
@@ -194,6 +198,13 @@ export const events = {
     listen<Settings>("settings-changed", (e) => cb(e.payload)),
   /** "Configuración…" en la bandeja. */
   onOpenSettings: (cb: () => void): Promise<UnlistenFn> => listen("open-settings", () => cb()),
+  /** El dial movió un canal. */
+  onChannel: (
+    cb: (change: { id: string; volume: number; muted: boolean }) => void,
+  ): Promise<UnlistenFn> =>
+    listen<{ id: string; volume: number; muted: boolean }>("channel-changed", (e) =>
+      cb(e.payload),
+    ),
   /** Cambió el micrófono (dispositivo, volumen desde Windows, apps que lo usan…). */
   onMic: (cb: (mic: MicState) => void): Promise<UnlistenFn> =>
     listen<MicState>("mic-changed", (e) => cb(e.payload)),

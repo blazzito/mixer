@@ -124,6 +124,13 @@ class Mixer {
         events.onOpenSettings(() => {
           this.settingsOpen = true;
         }),
+        events.onChannel(({ id, volume, muted }) => {
+          // Lo que se esté moviendo aquí con el mouse manda.
+          const channel = this.#channel(id);
+          if (!channel) return;
+          if (!this.#slots.has(`volume:${id}`)) channel.volume = volume;
+          if (!this.#slots.has(`mute:${id}`)) channel.muted = muted;
+        }),
         events.onMic((mic) => {
           if (this.data) this.data.mic = this.#withPendingMic(mic);
         }),
@@ -225,6 +232,13 @@ class Mixer {
     this.#send(`device:${id}`, () =>
       this.#ifChannel(id, () => api.setChannelDevice(id, deviceId)),
     );
+  }
+
+  /** Marca el canal que mueve el dial, o ninguno (`null`). */
+  setDialChannel(id: string | null): void {
+    if (!this.data) return;
+    this.data.dialChannelId = id;
+    this.#send("dial", () => api.setDialChannel(this.data?.dialChannelId ?? null));
   }
 
   // --- Micrófono (siempre el predeterminado de Windows) ------------------------

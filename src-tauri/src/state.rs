@@ -71,6 +71,10 @@ pub struct Config {
     /// falta: config de la 0.1.x), se muestran las novedades de la actual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_version: Option<String>,
+    /// Canal que mueven las teclas de volumen (el dial). `None` = Windows
+    /// las maneja como siempre (mueven el Maestro).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dial_channel: Option<String>,
 }
 
 /// Maestro guardado por las 0.1.x.
@@ -188,6 +192,7 @@ impl Default for Config {
             pending_release: BTreeSet::new(),
             // Instalación nueva: no hay novedades que mostrar.
             last_version: Some(CURRENT_VERSION.to_owned()),
+            dial_channel: None,
             settings: Settings::default(),
             window: None,
         }
@@ -376,6 +381,19 @@ impl Config {
     /// tras actualizar: cada canal queda con maestro × canal y, si el Maestro
     /// estaba en silencio, en silencio. Devuelve `true` si había algo que pasar
     /// (hay que guardar). Un valor no válido se descarta.
+    /// Olvida un canal del dial que ya no existe (config editada a mano).
+    /// Devuelve `true` si cambió algo.
+    pub fn drop_stale_dial_channel(&mut self) -> bool {
+        let stale = self
+            .dial_channel
+            .as_deref()
+            .is_some_and(|id| self.channel(id).is_none());
+        if stale {
+            self.dial_channel = None;
+        }
+        stale
+    }
+
     pub fn fold_legacy_master(&mut self) -> bool {
         let Some(master) = self.legacy_master.take() else {
             return false;
@@ -492,7 +510,40 @@ impl Config {
         self.channels.remove(index);
         let freed = self.apps_in(id);
         self.assignments.retain(|_, ch| ch != id);
+        if self.dial_channel.as_deref() == Some(id) {
+            self.dial_channel = None;
+        }
         Ok(freed)
+    }
+
+    /// Marca el canal que mueve el dial (o ninguno). Debe existir.
+    pub fn set_dial_channel(&mut self, id: Option<String>) -> Result<(), ConfigError> {
+        if let Some(id) = &id
+            && self.channel(id).is_none()
+        {
+            return Err(ConfigError::UnknownChannel(id.clone()));
+        }
+        self.dial_channel = id;
+        Ok(())
+    }
+
+    /// Una tecla de volumen sobre el canal del dial, como hace Windows con su
+    /// volumen: pasos de 2 %, subir o bajar quita el silencio. Devuelve el id
+    /// del canal si cambió algo.
+    pub fn dial_step(&mut self, up: Option<bool>) -> Option<String> {
+        const STEP: f32 = 0.02;
+        let id = self.dial_channel.clone()?;
+        let channel = self.channel_mut(&id).ok()?;
+        match up {
+            None => channel.muted = !channel.muted,
+            Some(up) => {
+                // Sobre la rejilla de 2 % (un 37 % sube a 38 %, no a 39 %).
+                let steps = (channel.volume / STEP).round() + if up { 1.0 } else { -1.0 };
+                channel.volume = (steps * STEP).clamp(0.0, 1.0);
+                channel.muted = false;
+            }
+        }
+        Some(id)
     }
 
     /// `ids` debe ser una permutación de los ids actuales.
@@ -700,6 +751,45 @@ mod tests {
         c.set_channel_mute("chat", true).unwrap();
         assert_eq!(c.effective_volume("chat"), Some(0.0));
         assert_eq!(c.effective_volume("media"), Some(1.0));
+    }
+
+    #[test]
+    fn dial_sube_baja_y_silencia_el_canal_marcado() {
+        let mut c = Config::default();
+        assert_eq!(
+            c.dial_step(Some(true)),
+            None,
+            "sin canal marcado no hace nada"
+        );
+        assert!(c.set_dial_channel(Some("nada".into())).is_err());
+        c.set_dial_channel(Some("game".into())).unwrap(); // 50 %
+        assert_eq!(c.dial_step(Some(true)).as_deref(), Some("game"));
+        assert!((c.channel("game").unwrap().volume - 0.52).abs() < 1e-6);
+        c.dial_step(Some(false));
+        c.dial_step(Some(false));
+        assert!((c.channel("game").unwrap().volume - 0.48).abs() < 1e-6);
+        c.dial_step(None);
+        assert!(c.channel("game").unwrap().muted);
+        c.dial_step(Some(true));
+        assert!(!c.channel("game").unwrap().muted, "subir quita el silencio");
+        // Topes.
+        c.set_channel_volume("game", 0.99).unwrap();
+        c.dial_step(Some(true));
+        assert_eq!(c.channel("game").unwrap().volume, 1.0);
+        c.set_channel_volume("game", 0.01).unwrap();
+        c.dial_step(Some(false));
+        assert_eq!(c.channel("game").unwrap().volume, 0.0);
+    }
+
+    #[test]
+    fn borrar_el_canal_del_dial_lo_desmarca() {
+        let mut c = Config::default();
+        c.set_dial_channel(Some("chat".into())).unwrap();
+        c.delete_channel("chat").unwrap();
+        assert_eq!(c.dial_channel, None);
+        c.dial_channel = Some("fantasma".into());
+        assert!(c.drop_stale_dial_channel());
+        assert_eq!(c.dial_channel, None);
     }
 
     #[test]

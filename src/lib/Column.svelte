@@ -32,6 +32,7 @@
     channelId,
     onedit,
     icons = { on: "speaker", off: "muted" },
+    dial,
     controls,
     zoneBody,
     inactive = false,
@@ -56,6 +57,8 @@
     /** Solo en los canales (no en Maestro): permite reordenar y editar. */
     channelId?: string;
     onedit?: () => void;
+    /** Solo en los canales: marcar el canal que mueve el dial de volumen. */
+    dial?: { on: boolean; ontoggle: () => void };
     /** Íconos del botón de silencio: con sonido (`on`) y silenciado (`off`). */
     icons?: { on: IconName; off: IconName };
     /** Más botones junto al de silencio. */
@@ -93,6 +96,23 @@
     {/if}
     <Icon name={icon} size={16} />
     <h2>{title}</h2>
+    {#if dial}
+      <button
+        type="button"
+        class="dial"
+        class:on={dial.on}
+        aria-pressed={dial.on}
+        aria-label={dial.on
+          ? `El dial de volumen mueve ${title}: dejar de usarlo`
+          : `Hacer que el dial de volumen mueva ${title}`}
+        title={dial.on
+          ? "El dial y las teclas de volumen mueven este canal (clic para devolverlos al Maestro)"
+          : "Hacer que el dial y las teclas de volumen muevan este canal"}
+        onclick={dial.ontoggle}
+      >
+        <Icon name="dial" size={16} />
+      </button>
+    {/if}
     {#if onedit}
       <button
         type="button"
@@ -225,6 +245,39 @@
     box-shadow:
       0 0 0 2px var(--color),
       0 10px 28px var(--shadow-strong);
+  }
+
+  .dial {
+    display: grid;
+    place-items: center;
+    margin-left: auto;
+    padding: var(--space-1);
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-faint);
+    cursor: pointer;
+  }
+
+  .dial:hover {
+    background: var(--overlay-2);
+    color: var(--text);
+  }
+
+  .dial:focus-visible {
+    outline: 2px solid var(--color);
+    outline-offset: 1px;
+  }
+
+  /* Marcado: con el color del canal. */
+  .dial.on {
+    background: color-mix(in srgb, var(--color) 20%, transparent);
+    color: color-mix(in srgb, var(--color) var(--accent-text-mix), #000);
+  }
+
+  /* Con el dial delante, el engranaje ya no empuja a la derecha. */
+  .dial + .gear {
+    margin-left: 0;
   }
 
   .gear {

@@ -97,6 +97,7 @@ pub fn run() -> Result<(), String> {
             commands::set_mic_volume,
             commands::set_mic_mute,
             commands::set_mic_listen,
+            commands::set_dial_channel,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;

@@ -11,7 +11,8 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 ## Funciones
 
 - **Canales** con volumen, silencio y dispositivo de salida propios. Vienen tres de ejemplo (En juego, Chat, Medios); se pueden crear, renombrar, recolorear, reordenar y eliminar.
-- **Maestro**: es el volumen y el silencio de Windows de la salida predeterminada. Va a la par con Windows en los dos sentidos: si lo mueves con el dial o las teclas de volumen, Mixer lo sigue. Los canales que salen por otro dispositivo no cambian con él.
+- **Maestro**: es el volumen y el silencio de Windows de la salida predeterminada. Va a la par con Windows en los dos sentidos: si lo mueves con el dial o las teclas de volumen (sin un canal marcado para el dial), Mixer lo sigue. Los canales que salen por otro dispositivo no cambian con él.
+- **Dial de volumen a un canal**: con el botón de perilla de un canal, el dial de tus audífonos o del teclado (las teclas de volumen) mueve ese canal en lugar del volumen de Windows. Otro clic lo devuelve al Maestro.
 - **Micrófono**: una columna con el micrófono predeterminado de Windows (se puede cambiar desde ahí), su volumen y silencio, un medidor, "Escuchar este dispositivo" y las apps que lo están usando, que se iluminan mientras reciben voz.
 - **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
 - **Medidores de nivel** por canal, del Maestro y del micrófono (solo mientras la ventana está visible).
@@ -44,6 +45,7 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 - **Sin administrador, drivers ni servicios.** No instala dispositivos de audio virtuales.
 - **No se mete en otros procesos:** no inyecta código ni lee su memoria. De cada app solo consulta la ruta de su ejecutable (con `PROCESS_QUERY_LIMITED_INFORMATION`) para mostrar su nombre e icono.
 - **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows.
+- **Solo las teclas de volumen.** Para que el dial mueva un canal, Mixer registra subir, bajar y silenciar volumen como atajos de Windows (`RegisterHotKey`) solo mientras hay un canal marcado. Windows le avisa únicamente de esas tres teclas: Mixer no ve ninguna otra. Está en [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Micrófono abierto sin leer el audio.** Windows solo calcula el nivel de un micrófono mientras alguien lo tiene abierto. Por eso, mientras la ventana de Mixer está enfocada, Mixer lo abre sin pedir nunca las muestras de audio: no puede oír, grabar ni guardar nada. Windows muestra entonces el ícono de "micrófono en uso". Los micrófonos que Windows identifica como Bluetooth no se abren, porque eso pasaría los audífonos al modo llamada.
 - **Interfaz no documentada:** para enviar cada app a una salida, Mixer usa `IAudioPolicyConfigFactory`, una interfaz no documentada de Windows. Es el mismo enfoque que usan otras herramientas de código abierto, como EarTrumpet. Todo su uso está aislado en [`src-tauri/src/audio/policy.rs`](src-tauri/src/audio/policy.rs). Para cambiar el micrófono predeterminado y "Escuchar este dispositivo" usa otra, `IPolicyConfig` (la del panel de Sonido de Windows), aislada en [`src-tauri/src/audio/device_policy.rs`](src-tauri/src/audio/device_policy.rs).
 - La interfaz web de la app no tiene acceso a archivos, shell, red ni para abrir enlaces: solo a los comandos propios de Mixer ([`capabilities/default.json`](src-tauri/capabilities/default.json)).

@@ -38,6 +38,7 @@ pub const NAMES: &[&str] = &[
     "set_mic_volume",
     "set_mic_mute",
     "set_mic_listen",
+    "set_dial_channel",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -253,4 +254,10 @@ mod tests {
             "build.rs tiene comandos de más"
         );
     }
+}
+
+/// Canal que mueve el dial (las teclas de volumen); `null` = ninguno.
+#[tauri::command]
+pub async fn set_dial_channel(engine: State<'_, EngineHandle>, id: Option<String>) -> Reply {
+    call(engine, Request::SetDialChannel { id }).await
 }

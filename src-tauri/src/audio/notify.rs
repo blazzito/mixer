@@ -23,6 +23,7 @@ use windows::core::{BOOL, GUID, PCWSTR, Ref, Result, implement};
 
 use super::device_policy::LISTEN_FMTID;
 use super::sessions::MIXER_EVENT_CONTEXT;
+use super::volume_keys::VolumeKey;
 
 /// Qué cambió. El motor decide qué volver a consultar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub enum AudioEvent {
     /// Alguien que no es Mixer cambió el volumen, el silencio o "Escuchar
     /// este dispositivo" del micrófono.
     MicChanged,
+    /// Se presionó una tecla de volumen con un canal marcado para el dial.
+    VolumeKey(VolumeKey),
 }
 
 /// Destino de los avisos. Debe ser rápido y no entrar en pánico.
