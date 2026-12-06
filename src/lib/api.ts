@@ -20,7 +20,13 @@ export interface Channel {
   connected: boolean;
 }
 
-export type DeviceKind = "headphones" | "speakers" | "display" | "digital" | "other";
+export type DeviceKind =
+  | "headphones"
+  | "speakers"
+  | "display"
+  | "digital"
+  | "microphone"
+  | "other";
 
 export interface Device {
   id: string;
@@ -51,6 +57,29 @@ export interface UpdateNotes {
   notes: string;
 }
 
+/** Una app que está usando un micrófono. */
+export interface MicApp {
+  exe: string;
+  name: string;
+}
+
+/** Micrófono predeterminado de Windows (columna Micrófono). */
+export interface MicState {
+  devices: Device[];
+  defaultDeviceId: string | null;
+  /** null si no hay micrófono o Windows no deja leer su volumen. */
+  volume: number | null;
+  muted: boolean;
+  /** "Escuchar este dispositivo" de Windows. */
+  listen: boolean;
+  /** false si Windows no deja cambiar el micrófono ni "Escuchar". */
+  policyAvailable: boolean;
+  /** Por qué el medidor solo marca cuando otra app usa el micrófono:
+   * Windows lo negó (privacidad), no se pudo abrir, o es Bluetooth. */
+  meterNote: "privacy" | "unavailable" | "bluetooth" | null;
+  apps: MicApp[];
+}
+
 export interface MixerState {
   master: Master;
   channels: Channel[];
@@ -60,6 +89,7 @@ export interface MixerState {
   settings: Settings;
   updateNotes: UpdateNotes | null;
   policyAvailable: boolean;
+  mic: MicState;
   warnings: string[];
 }
 
@@ -71,6 +101,10 @@ export interface DevicesPayload {
 export interface LevelsPayload {
   channels: Record<string, number>;
   unassigned: number;
+  /** Lo que capta el micrófono (0 si está en silencio). */
+  mic: number;
+  /** Nivel que recibe cada app que usa un micrófono, por exe. */
+  micApps: Record<string, number>;
 }
 
 export interface ChannelPatch {
@@ -127,6 +161,12 @@ export const api = {
   windowIsMaximized: () => invoke<boolean>("window_is_maximized"),
   /** La interfaz ya pintó: Rust muestra la ventana (al arrancar). */
   windowReady: () => invoke("window_ready"),
+  // Micrófono (siempre el predeterminado de Windows).
+  /** Lo hace el predeterminado de Windows; devuelve el estado nuevo. */
+  setMicDevice: (deviceId: string) => invoke<MicState>("set_mic_device", { deviceId }),
+  setMicVolume: (volume: number) => invoke("set_mic_volume", { volume }),
+  setMicMute: (muted: boolean) => invoke("set_mic_mute", { muted }),
+  setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),
 };
 
 export const events = {
@@ -149,6 +189,9 @@ export const events = {
     listen<Settings>("settings-changed", (e) => cb(e.payload)),
   /** "Configuración…" en la bandeja. */
   onOpenSettings: (cb: () => void): Promise<UnlistenFn> => listen("open-settings", () => cb()),
+  /** Cambió el micrófono (dispositivo, volumen desde Windows, apps que lo usan…). */
+  onMic: (cb: (mic: MicState) => void): Promise<UnlistenFn> =>
+    listen<MicState>("mic-changed", (e) => cb(e.payload)),
   /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */
   onUpdateStatus: (cb: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
     listen<UpdateStatus>("update-status", (e) => cb(e.payload)),

@@ -2,13 +2,15 @@
   // Selector de salida de un canal con menú propio: ícono según el tipo de
   // dispositivo, nombre corto (completo en el tooltip) y check en el actual.
   // El menú usa la API "popover" (capa superior: no lo recorta la columna).
+  // Sin `channel` es el selector del micrófono: lista las entradas y elegir
+  // una la hace la predeterminada de Windows (no hay opción "Predeterminado").
   import type { Channel, Device } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
   import { mixer } from "./mixer.svelte";
 
-  let { channel }: { channel: Channel } = $props();
+  let { channel = null }: { channel?: Channel | null } = $props();
 
   const GAP = 4;
   const MAX_WIDTH = 320;
@@ -20,10 +22,17 @@
   // (clic fuera del popover) antes del clic: sin esto se volvería a abrir.
   let openAtPointerDown: boolean | null = null;
 
-  const devices = $derived(mixer.data?.devices ?? []);
-  const current = $derived(mixer.deviceOf(channel));
-  const disconnected = $derived(mixer.isDisconnected(channel));
-  const disabled = $derived(!mixer.data?.policyAvailable);
+  const mic = $derived(channel === null ? (mixer.data?.mic ?? null) : null);
+  const devices = $derived(mic ? mic.devices : (mixer.data?.devices ?? []));
+  const current = $derived(
+    channel
+      ? mixer.deviceOf(channel)
+      : devices.find((d) => d.id.toLowerCase() === mic?.defaultDeviceId?.toLowerCase()),
+  );
+  const disconnected = $derived(channel !== null && mixer.isDisconnected(channel));
+  const disabled = $derived(
+    channel ? !mixer.data?.policyAvailable : !mic?.policyAvailable || devices.length === 0,
+  );
   const defaultDevice = $derived(
     devices.find((d) => d.id.toLowerCase() === mixer.data?.defaultDeviceId?.toLowerCase()),
   );
@@ -33,19 +42,27 @@
       ? "Desconectado"
       : current
         ? shortDeviceName(current.name)
-        : "Predeterminado de Windows",
+        : channel
+          ? "Predeterminado de Windows"
+          : "Sin micrófono",
   );
   const icon = $derived<IconName>(
-    disconnected ? "warning" : current ? deviceIcon(current) : "windows",
+    disconnected ? "warning" : current ? deviceIcon(current) : channel ? "windows" : "mic",
   );
   const title = $derived(
-    disabled
-      ? "Windows no permite cambiar la salida por aplicación en este equipo"
-      : disconnected
-        ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado hasta que vuelva"
-        : current
-          ? current.name
-          : `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`,
+    channel
+      ? disabled
+        ? "Windows no permite cambiar la salida por aplicación en este equipo"
+        : disconnected
+          ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado hasta que vuelva"
+          : current
+            ? current.name
+            : `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`
+      : devices.length === 0
+        ? "No hay micrófonos conectados"
+        : disabled
+          ? "Windows no permite cambiar el micrófono en este equipo"
+          : `${current?.name ?? "Ninguno"} (micrófono predeterminado de Windows)`,
   );
 
   function place(): void {
@@ -76,7 +93,8 @@
   function choose(deviceId: string | null): void {
     menu?.hidePopover();
     trigger?.focus();
-    mixer.setChannelDevice(channel.id, deviceId);
+    if (channel) mixer.setChannelDevice(channel.id, deviceId);
+    else if (deviceId !== null) mixer.setMicDevice(deviceId);
   }
 
   function onmenukeydown(e: KeyboardEvent): void {
@@ -120,7 +138,7 @@
   {title}
   aria-haspopup="menu"
   aria-expanded={open}
-  aria-label="Salida de {channel.name}: {label}"
+  aria-label={channel ? `Salida de ${channel.name}: ${label}` : `Micrófono: ${label}`}
   onpointerdown={() => (openAtPointerDown = open)}
   onclick={toggle}
 >
@@ -135,7 +153,7 @@
   popover="auto"
   role="menu"
   tabindex="-1"
-  aria-label="Salidas"
+  aria-label={channel ? "Salidas" : "Micrófonos"}
   ontoggle={(e) => {
     open = (e as ToggleEvent).newState === "open";
     // Cerrado con Esc (el foco estaba en el menú): vuelve al botón.
@@ -144,19 +162,21 @@
   }}
   onkeydown={onmenukeydown}
 >
-  <button
-    type="button"
-    class="item"
-    role="menuitemradio"
-    aria-checked={channel.deviceId === null}
-    title={`Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`}
-    onclick={() => choose(null)}
-  >
-    <Icon name="windows" size={15} />
-    <span class="name">Predeterminado de Windows</span>
-    {#if channel.deviceId === null}<span class="check"><Icon name="check" size={14} /></span>{/if}
-  </button>
-  <div class="separator"></div>
+  {#if channel}
+    <button
+      type="button"
+      class="item"
+      role="menuitemradio"
+      aria-checked={channel.deviceId === null}
+      title={`Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`}
+      onclick={() => choose(null)}
+    >
+      <Icon name="windows" size={15} />
+      <span class="name">Predeterminado de Windows</span>
+      {#if channel.deviceId === null}<span class="check"><Icon name="check" size={14} /></span>{/if}
+    </button>
+    <div class="separator"></div>
+  {/if}
   {#each devices as device (device.id)}
     <button
       type="button"

@@ -34,6 +34,10 @@ pub const NAMES: &[&str] = &[
     "window_start_drag",
     "window_is_maximized",
     "window_ready",
+    "set_mic_device",
+    "set_mic_volume",
+    "set_mic_mute",
+    "set_mic_listen",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -156,6 +160,28 @@ pub fn check_updates(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn dismiss_update_notes(engine: State<'_, EngineHandle>) {
     engine.post(Request::DismissUpdateNotes);
+}
+
+/// Micrófono predeterminado de Windows. Devuelve el estado nuevo del micrófono.
+#[tauri::command]
+pub async fn set_mic_device(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
+    call(engine, Request::SetMicDevice { device_id }).await
+}
+
+#[tauri::command]
+pub async fn set_mic_volume(engine: State<'_, EngineHandle>, volume: f32) -> Reply {
+    call(engine, Request::SetMicVolume { volume }).await
+}
+
+#[tauri::command]
+pub async fn set_mic_mute(engine: State<'_, EngineHandle>, muted: bool) -> Reply {
+    call(engine, Request::SetMicMute { muted }).await
+}
+
+/// "Escuchar este dispositivo" del micrófono predeterminado.
+#[tauri::command]
+pub async fn set_mic_listen(engine: State<'_, EngineHandle>, enabled: bool) -> Reply {
+    call(engine, Request::SetMicListen { enabled }).await
 }
 
 /// Versión instalada, para mostrarla en la configuración.

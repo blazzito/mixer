@@ -28,6 +28,10 @@
     "allow-window-close",
     "allow-window-start-drag",
     "allow-window-is-maximized",
-    "allow-window-ready"
+    "allow-window-ready",
+    "allow-set-mic-device",
+    "allow-set-mic-volume",
+    "allow-set-mic-mute",
+    "allow-set-mic-listen"
   ]
 }

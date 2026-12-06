@@ -6,7 +6,9 @@
 //! - avisos de Windows (dispositivos y sesiones), que agrupa y procesa juntos.
 //!
 //! Con la ventana oculta duerme en `recv()` hasta el siguiente aviso: CPU ~0 %.
-//! Solo con los medidores activos despierta ~30 veces por segundo.
+//! Solo con los medidores activos despierta ~30 veces por segundo, y solo con
+//! la ventana enfocada tiene abierto el micrófono predeterminado (sin leer su
+//! audio, ver `audio::endpoint`) para que su medidor funcione.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -18,7 +20,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::audio::ComThread;
+use crate::audio::device_policy::{self, DevicePolicy};
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
+use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream};
 use crate::audio::notify::{AudioEvent, EventSink};
 use crate::audio::policy::AudioPolicy;
 use crate::audio::sessions::{AudioSession, DeviceSessions, SessionWatch};
@@ -52,6 +56,10 @@ const IGNORED_EXES: [&str; 1] = ["audiodg.exe"];
 /// devuelven al predeterminado y al 100 %: al cambiar de dispositivo, Windows
 /// le crea una sesión nueva con el volumen que recordaba (p. ej. el 30 % del canal).
 const RELEASE_GRACE: Duration = Duration::from_secs(10);
+const MIC_POLICY_UNAVAILABLE: &str =
+    "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
+const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
+const NO_MIC: &str = "No hay ningún micrófono conectado.";
 /// Aviso si Windows no deja devolver las apps a su salida predeterminada.
 const RESET_ROUTES_FAILED: &str = "No se pudo devolver todas las apps al dispositivo predeterminado de Windows. Puedes hacerlo desde Configuración > Sonido > Mezclador de volumen.";
 
@@ -62,6 +70,8 @@ pub mod events {
     pub const LEVELS: &str = "levels";
     /// Cambió el Maestro (también desde la bandeja). Payload: `Master`.
     pub const MASTER_CHANGED: &str = "master-changed";
+    /// Cambió algo del micrófono (dispositivo, volumen, apps…). Payload: `MicView`.
+    pub const MIC_CHANGED: &str = "mic-changed";
 }
 
 /// Hacia dónde manda el motor los eventos (en la app, la ventana de Tauri).
@@ -134,6 +144,25 @@ pub enum Request {
     SaveNow,
     /// Las novedades de esta versión ya se vieron.
     DismissUpdateNotes,
+    /// Micrófono predeterminado de Windows. Devuelve el `MicView` nuevo.
+    SetMicDevice {
+        device_id: String,
+    },
+    /// Volumen de Windows del micrófono predeterminado.
+    SetMicVolume {
+        volume: f32,
+    },
+    SetMicMute {
+        muted: bool,
+    },
+    /// "Escuchar este dispositivo" del micrófono predeterminado.
+    SetMicListen {
+        enabled: bool,
+    },
+    /// La ventana ganó o perdió el foco.
+    SetWindowFocused {
+        focused: bool,
+    },
 }
 
 pub type Reply = Result<Value, String>;
@@ -298,7 +327,45 @@ struct StateView<'a> {
     update_notes: Option<NotesView>,
     /// `false` si Windows no deja cambiar la salida por app (solo volúmenes).
     policy_available: bool,
+    mic: MicView<'a>,
     warnings: &'a [String],
+}
+
+/// Una app que está usando un micrófono.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicAppView {
+    pub exe: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MicView<'a> {
+    devices: &'a [DeviceInfo],
+    /// Micrófono predeterminado de Windows (el que maneja la columna).
+    default_device_id: Option<&'a str>,
+    /// `None` si no hay micrófono o Windows no deja leer su volumen.
+    volume: Option<f32>,
+    muted: bool,
+    listen: bool,
+    /// `false` si Windows no deja cambiar el micrófono ni "Escuchar".
+    policy_available: bool,
+    /// Por qué el medidor solo marca cuando otra app usa el micrófono.
+    meter_note: Option<MeterNote>,
+    apps: &'a [MicAppView],
+}
+
+/// Por qué Mixer no tiene el micrófono abierto para el medidor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum MeterNote {
+    /// Windows lo negó (Privacidad > Micrófono).
+    Privacy,
+    /// No se pudo abrir (p. ej. otra app lo tiene en modo exclusivo).
+    Unavailable,
+    /// Es Bluetooth: abrirlo bajaría la calidad de los audífonos.
+    Bluetooth,
 }
 
 #[derive(Debug, Serialize)]
@@ -338,6 +405,23 @@ struct Pending {
     devices: bool,
     sessions: bool,
     external_volume: bool,
+    /// Cambió el micrófono predeterminado.
+    inputs: bool,
+    /// Cambió el volumen, silencio o "Escuchar" del micrófono desde fuera.
+    mic: bool,
+}
+
+/// El micrófono predeterminado abierto por Mixer.
+struct Mic<'com> {
+    endpoint: Endpoint<'com>,
+    volume: Option<EndpointVolume<'com>>,
+    meter: Option<EndpointMeter<'com>>,
+    /// Sesiones de apps en este micrófono.
+    sessions: Option<DeviceSessions<'com>>,
+    /// Abierto (sin leer audio) solo con la ventana visible y enfocada.
+    stream: Option<OpenStream<'com>>,
+    listen: bool,
+    bluetooth: bool,
 }
 
 struct Engine<'com, U: UiSink> {
@@ -364,6 +448,16 @@ struct Engine<'com, U: UiSink> {
     /// Reaplicaciones recientes por app ante cambios externos (ver `REAPPLY_LIMIT`).
     reapplied: HashMap<String, (Instant, u32)>,
     last_liveness: Instant,
+    device_policy: Option<DevicePolicy<'com>>,
+    inputs: Vec<DeviceInfo>,
+    mic: Option<Mic<'com>>,
+    /// Por qué no se pudo abrir el micrófono para el medidor.
+    meter_note: Option<MeterNote>,
+    /// La ventana de Mixer es la activa (solo entonces se abre el micrófono).
+    window_focused: bool,
+    /// Sesiones activas de apps en el micrófono elegido (sin la de Mixer).
+    mic_sessions: Vec<AudioSession<'com>>,
+    mic_apps: Vec<MicAppView>,
 }
 
 impl<'com, U: UiSink> Engine<'com, U> {
@@ -394,6 +488,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
             }
         };
 
+        let device_policy = DevicePolicy::new(com)
+            .map_err(|e| logs::warn(&format!("Sin cambio de micrófono ni \"Escuchar\": {e}")))
+            .ok();
+
         let mut engine = Self {
             ui,
             store,
@@ -415,8 +513,16 @@ impl<'com, U: UiSink> Engine<'com, U> {
             released: HashMap::new(),
             reapplied: HashMap::new(),
             last_liveness: Instant::now(),
+            device_policy,
+            inputs: Vec::new(),
+            mic: None,
+            meter_note: None,
+            window_focused: false,
+            mic_sessions: Vec::new(),
+            mic_apps: Vec::new(),
         };
         engine.refresh_devices();
+        engine.refresh_inputs();
         engine.refresh_sessions();
         engine.apply_all();
         engine.update_apps();
@@ -471,6 +577,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Msg::Audio(AudioEvent::DevicesChanged) => pending.devices = true,
             Msg::Audio(AudioEvent::SessionsChanged) => pending.sessions = true,
             Msg::Audio(AudioEvent::ExternalVolumeChange) => pending.external_volume = true,
+            Msg::Audio(AudioEvent::InputsChanged) => pending.inputs = true,
+            Msg::Audio(AudioEvent::EndpointChanged) => pending.mic = true,
             Msg::Shutdown => return false,
         }
         true
@@ -479,6 +587,15 @@ impl<'com, U: UiSink> Engine<'com, U> {
     fn process(&mut self, pending: Pending) {
         if pending.devices {
             self.refresh_devices();
+        }
+        if pending.devices || pending.inputs {
+            self.refresh_inputs();
+            self.emit_mic();
+        } else if pending.mic {
+            if let Some(mic) = &mut self.mic {
+                mic.listen = device_policy::listen(&mic.endpoint).unwrap_or(false);
+            }
+            self.emit_mic();
         }
         if pending.devices || pending.sessions {
             let new_exes = self.refresh_sessions();
@@ -569,13 +686,18 @@ impl<'com, U: UiSink> Engine<'com, U> {
             self.last_levels = Instant::now();
             self.emit_levels();
         }
-        // Con la ventana visible, detectar apps que se cerraron sin avisar.
+        // Con la ventana visible, detectar apps que se cerraron sin avisar
+        // y las que empezaron o dejaron de usar el micrófono.
         if self.levels_enabled && self.last_liveness.elapsed() >= LIVENESS_INTERVAL {
             self.last_liveness = Instant::now();
             self.process(Pending {
                 sessions: true,
                 ..Pending::default()
             });
+            self.check_mic_stream();
+            if self.refresh_mic_apps() {
+                self.emit_mic();
+            }
         }
     }
 
@@ -686,7 +808,73 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 if self.levels_enabled && !enabled {
                     self.emit_silence();
                 }
+                let showing = enabled && !self.levels_enabled;
                 self.levels_enabled = enabled;
+                self.sync_mic_stream();
+                if showing {
+                    // Puede que haya cambiado algo mientras estaba oculta.
+                    self.refresh_mic_apps();
+                    self.emit_mic();
+                }
+                return Ok(Value::Null);
+            }
+            Request::SetMicDevice { device_id } => {
+                if !state::is_plausible_device_id(&device_id)
+                    || !self
+                        .inputs
+                        .iter()
+                        .any(|d| d.id.eq_ignore_ascii_case(&device_id))
+                {
+                    return Err(ConfigError::UnknownDevice(device_id));
+                }
+                let policy = self
+                    .device_policy
+                    .as_ref()
+                    .ok_or(ConfigError::Audio(MIC_POLICY_UNAVAILABLE))?;
+                // El de comunicaciones solo se cambia si era el mismo que el
+                // predeterminado: si el usuario eligió otro para llamadas, se respeta.
+                let console = self.devices.default_input_id().ok().flatten();
+                let communications = self
+                    .devices
+                    .default_communications_input_id()
+                    .ok()
+                    .flatten();
+                let result = policy.set_default(&device_id, console == communications);
+                self.refresh_inputs();
+                self.emit_mic();
+                result.map_err(|e| {
+                    logs::warn(&format!("No se pudo cambiar el micrófono: {e}"));
+                    ConfigError::Audio(MIC_CHANGE_FAILED)
+                })?;
+                return Ok(self.mic_json());
+            }
+            Request::SetMicVolume { volume } => {
+                let volume = state::check_volume(volume)?;
+                self.with_mic_volume(|v| v.set_level(volume))?;
+                return Ok(Value::Null);
+            }
+            Request::SetMicMute { muted } => {
+                self.with_mic_volume(|v| v.set_muted(muted))?;
+                return Ok(Value::Null);
+            }
+            Request::SetMicListen { enabled } => {
+                let policy = self
+                    .device_policy
+                    .as_ref()
+                    .ok_or(ConfigError::Audio(MIC_POLICY_UNAVAILABLE))?;
+                let mic = self.mic.as_mut().ok_or(ConfigError::Audio(NO_MIC))?;
+                policy.set_listen(&mic.endpoint.id, enabled).map_err(|e| {
+                    logs::warn(&format!("No se pudo cambiar \"Escuchar\": {e}"));
+                    ConfigError::Audio(MIC_CHANGE_FAILED)
+                })?;
+                mic.listen = device_policy::listen(&mic.endpoint).unwrap_or(enabled);
+                // El eco de Windows pudo emitir un valor intermedio: el último manda.
+                self.emit_mic();
+                return Ok(Value::Null);
+            }
+            Request::SetWindowFocused { focused } => {
+                self.window_focused = focused;
+                self.sync_mic_stream();
                 return Ok(Value::Null);
             }
             Request::GetAppIcon { exe } => {
@@ -696,6 +884,24 @@ impl<'com, U: UiSink> Engine<'com, U> {
         }
         self.mark_dirty();
         Ok(Value::Null)
+    }
+
+    /// Aplica un cambio al volumen de Windows del micrófono predeterminado.
+    fn with_mic_volume(
+        &self,
+        change: impl FnOnce(&EndpointVolume<'com>) -> crate::audio::AudioResult<()>,
+    ) -> Result<(), ConfigError> {
+        let volume = self
+            .mic
+            .as_ref()
+            .ok_or(ConfigError::Audio(NO_MIC))?
+            .volume
+            .as_ref()
+            .ok_or(ConfigError::Audio(MIC_CHANGE_FAILED))?;
+        change(volume).map_err(|e| {
+            logs::warn(&format!("No se pudo cambiar el volumen del micrófono: {e}"));
+            ConfigError::Audio(MIC_CHANGE_FAILED)
+        })
     }
 
     fn emit_master(&self) {
@@ -780,6 +986,191 @@ impl<'com, U: UiSink> Engine<'com, U> {
             events::DEVICES_CHANGED,
             serde_json::to_value(view).unwrap_or(Value::Null),
         );
+    }
+
+    /// Lista de micrófonos y el predeterminado. El micrófono abierto solo se
+    /// cambia si ya no es el predeterminado o se desconectó.
+    fn refresh_inputs(&mut self) {
+        match self.devices.inputs() {
+            Ok(inputs) => self.inputs = inputs,
+            Err(e) => logs::warn(&format!("No se pudo listar los micrófonos: {e}")),
+        }
+        let default = match self.devices.default_input_id() {
+            Ok(default) => default,
+            Err(e) => {
+                // Un error pasajero no es "no hay micrófono": se conserva el actual.
+                logs::warn(&format!("No se pudo leer el micrófono predeterminado: {e}"));
+                return;
+            }
+        };
+        let current = self.mic.as_ref().map(|m| m.endpoint.id.as_str());
+        let connected =
+            current.is_some_and(|id| self.inputs.iter().any(|d| d.id.eq_ignore_ascii_case(id)));
+        if current != default.as_deref() || !connected {
+            self.set_mic(default.as_deref());
+        }
+        self.refresh_mic_apps();
+    }
+
+    /// Suelta el micrófono abierto (su flujo, su aviso y sus sesiones) y abre `id`.
+    fn set_mic(&mut self, id: Option<&str>) {
+        self.mic_sessions.clear();
+        self.mic = None;
+        self.meter_note = None;
+        self.mic = id.and_then(|id| self.open_mic(id));
+        self.sync_mic_stream();
+    }
+
+    fn open_mic(&self, id: &str) -> Option<Mic<'com>> {
+        let endpoint = self
+            .devices
+            .endpoint(id)
+            .map_err(|e| logs::warn(&format!("No se pudo abrir el micrófono: {e}")))
+            .ok()?;
+        let volume = endpoint
+            .volume(Some(&self.sink))
+            .map_err(|e| logs::warn(&format!("Sin volumen del micrófono: {e}")))
+            .ok();
+        let meter = endpoint
+            .meter()
+            .map_err(|e| logs::warn(&format!("Sin medidor del micrófono: {e}")))
+            .ok();
+        let sessions = endpoint
+            .sessions()
+            .map_err(|e| logs::warn(&format!("Sin sesiones del micrófono: {e}")))
+            .ok();
+        Some(Mic {
+            listen: device_policy::listen(&endpoint).unwrap_or(false),
+            bluetooth: endpoint.is_bluetooth(),
+            endpoint,
+            volume,
+            meter,
+            sessions,
+            stream: None,
+        })
+    }
+
+    /// El micrófono abierto (sin leer audio) solo con la ventana visible y
+    /// enfocada, y nunca si es Bluetooth. Si otra app lo usa, el medidor
+    /// funciona igual sin abrirlo.
+    fn sync_mic_stream(&mut self) {
+        let wanted = self.levels_enabled && self.window_focused;
+        let Some(mic) = &mut self.mic else { return };
+        if !wanted || mic.bluetooth {
+            mic.stream = None;
+            return;
+        }
+        if mic.stream.is_some() {
+            return;
+        }
+        let note = match mic.endpoint.open_stream() {
+            Ok(stream) => {
+                mic.stream = Some(stream);
+                None
+            }
+            Err(e) => {
+                let note = if e.is_access_denied() {
+                    MeterNote::Privacy
+                } else {
+                    MeterNote::Unavailable
+                };
+                if self.meter_note != Some(note) {
+                    logs::warn(&format!(
+                        "No se pudo abrir el micrófono para el medidor: {e}"
+                    ));
+                }
+                Some(note)
+            }
+        };
+        if self.meter_note != note {
+            self.meter_note = note;
+            self.emit_mic();
+        }
+    }
+
+    /// Con la ventana visible: si el flujo del medidor dejó de servir, se
+    /// reabre el micrófono; si no se pudo abrir, se reintenta.
+    fn check_mic_stream(&mut self) {
+        let dead = self
+            .mic
+            .as_ref()
+            .and_then(|m| m.stream.as_ref())
+            .is_some_and(|stream| !stream.is_alive());
+        if dead {
+            logs::warn("El micrófono dejó de responder; se vuelve a abrir");
+            let id = self.mic.as_ref().map(|m| m.endpoint.id.clone());
+            self.set_mic(id.as_deref());
+            self.emit_mic();
+        } else if self.meter_note.is_some() {
+            self.sync_mic_stream();
+        }
+    }
+
+    /// Apps que usan el micrófono elegido ahora mismo. Devuelve `true` si la
+    /// lista cambió.
+    fn refresh_mic_apps(&mut self) -> bool {
+        let own = std::process::id();
+        let sessions: Vec<AudioSession<'com>> = self
+            .mic
+            .as_ref()
+            .and_then(|m| m.sessions.as_ref())
+            .and_then(|hub| hub.sessions().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| {
+                s.pid != own
+                    && s.is_active()
+                    && s.exe
+                        .as_deref()
+                        .is_some_and(|exe| !IGNORED_EXES.contains(&exe))
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        let found: Vec<(String, u32)> = sessions
+            .iter()
+            .filter_map(|s| Some((s.exe.clone()?, s.pid)))
+            .filter(|(exe, _)| seen.insert(exe.clone()))
+            .collect();
+        self.mic_sessions = sessions;
+        let mut apps: Vec<MicAppView> = found
+            .into_iter()
+            .map(|(exe, pid)| MicAppView {
+                name: self.app_name(&exe, Some(pid)),
+                exe,
+            })
+            .collect();
+        apps.sort_by_key(|a| a.name.to_lowercase());
+        if apps == self.mic_apps {
+            return false;
+        }
+        self.mic_apps = apps;
+        true
+    }
+
+    fn mic_view(&self) -> MicView<'_> {
+        let volume = self.mic.as_ref().and_then(|m| m.volume.as_ref());
+        MicView {
+            devices: &self.inputs,
+            default_device_id: self.mic.as_ref().map(|m| m.endpoint.id.as_str()),
+            volume: volume.and_then(|v| v.level().ok()),
+            muted: volume.is_some_and(|v| v.muted().unwrap_or(false)),
+            listen: self.mic.as_ref().is_some_and(|m| m.listen),
+            policy_available: self.device_policy.is_some(),
+            meter_note: if self.mic.as_ref().is_some_and(|m| m.bluetooth) {
+                Some(MeterNote::Bluetooth)
+            } else {
+                self.meter_note
+            },
+            apps: &self.mic_apps,
+        }
+    }
+
+    fn mic_json(&self) -> Value {
+        serde_json::to_value(self.mic_view()).unwrap_or(Value::Null)
+    }
+
+    fn emit_mic(&self) {
+        self.ui.emit(events::MIC_CHANGED, self.mic_json());
     }
 
     /// Vuelve a enumerar las sesiones. Devuelve los exes que tienen sesiones nuevas.
@@ -1049,7 +1440,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             .collect();
         self.ui.emit(
             events::LEVELS,
-            json!({ "channels": channels, "unassigned": 0.0 }),
+            json!({ "channels": channels, "unassigned": 0.0, "mic": 0.0, "micApps": {} }),
         );
     }
 
@@ -1077,9 +1468,34 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 None => unassigned = unassigned.max(peak),
             }
         }
+        // Micrófono: lo que capta (en silencio, nada) y lo que recibe cada app.
+        let mic = self
+            .mic
+            .as_ref()
+            .filter(|m| {
+                !m.volume
+                    .as_ref()
+                    .is_some_and(|v| v.muted().unwrap_or(false))
+            })
+            .and_then(|m| m.meter.as_ref())
+            .and_then(|meter| meter.peak().ok())
+            .unwrap_or(0.0);
+        let mut mic_apps: BTreeMap<&str, f32> = BTreeMap::new();
+        for session in &self.mic_sessions {
+            if let Some(exe) = session.exe.as_deref() {
+                let peak = session.peak().unwrap_or(0.0);
+                let level = mic_apps.entry(exe).or_insert(0.0);
+                *level = level.max(peak);
+            }
+        }
         self.ui.emit(
             events::LEVELS,
-            json!({ "channels": channels, "unassigned": unassigned }),
+            json!({
+                "channels": channels,
+                "unassigned": unassigned,
+                "mic": mic,
+                "micApps": mic_apps,
+            }),
         );
     }
 
@@ -1110,6 +1526,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 },
             ),
             policy_available: self.policy.is_some(),
+            mic: self.mic_view(),
             warnings: &self.warnings,
         };
         serde_json::to_value(view).unwrap_or(Value::Null)

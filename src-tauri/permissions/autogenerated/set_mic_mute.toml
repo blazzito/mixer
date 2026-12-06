@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-mic-mute"
+description = "Enables the set_mic_mute command without any pre-configured scope."
+commands.allow = ["set_mic_mute"]
+
+[[permission]]
+identifier = "deny-set-mic-mute"
+description = "Denies the set_mic_mute command without any pre-configured scope."
+commands.deny = ["set_mic_mute"]

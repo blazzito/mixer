@@ -7,7 +7,9 @@
 //! moverlos de hilo. Quien los use debe crear antes un [`ComThread`] en ese hilo.
 
 mod com;
+pub mod device_policy;
 pub mod devices;
+pub mod endpoint;
 mod error;
 pub mod icons;
 pub mod notify;

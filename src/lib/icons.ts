@@ -86,6 +86,12 @@ export const ICONS = {
   windows: ["M4 5.5 11 4.5v7H4zM13 4.2 20 3v8.5h-7zM4 12.5h7v7l-7-1zM13 12.5h7V21l-7-1.2z"],
   trash: ["M4 7h16", "M10 11v6M14 11v6", "M6 7l1 13h10l1-13", "M9 7V4h6v3"],
   grip: ["M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"],
+  micOff: [
+    "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z",
+    "M5 11a7 7 0 0 0 14 0",
+    "M12 18v3",
+    "M4 4l16 16",
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 export type IconName = keyof typeof ICONS;

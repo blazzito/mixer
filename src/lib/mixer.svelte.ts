@@ -12,6 +12,8 @@ import {
   type Channel,
   type ChannelPatch,
   type Device,
+  type LevelsPayload,
+  type MicState,
   type MixerState,
   type Settings,
 } from "./api";
@@ -53,10 +55,12 @@ function pick<T extends object>(from: T, keys: Partial<T>): Partial<T> {
 
 class Mixer {
   data = $state<MixerState | null>(null);
-  /** Nivel pico (0..1) por id de canal y de las apps sin asignar. */
-  levels = $state<{ channels: Record<string, number>; unassigned: number }>({
+  /** Nivel pico (0..1) por id de canal, de las apps sin asignar y del micrófono. */
+  levels = $state<LevelsPayload>({
     channels: {},
     unassigned: 0,
+    mic: 0,
+    micApps: {},
   });
   /** Error de carga inicial: sin estado no hay nada que mostrar. */
   loadError = $state<string | null>(null);
@@ -112,6 +116,9 @@ class Mixer {
         }),
         events.onOpenSettings(() => {
           this.settingsOpen = true;
+        }),
+        events.onMic((mic) => {
+          if (this.data) this.data.mic = this.#withPendingMic(mic);
         }),
       ]);
       await this.#loadState();
@@ -205,6 +212,40 @@ class Mixer {
     this.#send(`device:${id}`, () =>
       this.#ifChannel(id, () => api.setChannelDevice(id, deviceId)),
     );
+  }
+
+  // --- Micrófono (siempre el predeterminado de Windows) ------------------------
+
+  setMicVolume(volume: number): void {
+    const mic = this.data?.mic;
+    if (!mic || mic.volume === null) return;
+    mic.volume = volume;
+    this.#send("mic:volume", () => api.setMicVolume(this.data?.mic.volume ?? volume));
+  }
+
+  toggleMicMute(): void {
+    const mic = this.data?.mic;
+    if (!mic || mic.volume === null) return;
+    mic.muted = !mic.muted;
+    this.#send("mic:mute", () => api.setMicMute(this.data?.mic.muted ?? mic.muted));
+  }
+
+  toggleMicListen(): void {
+    const mic = this.data?.mic;
+    if (!mic || mic.defaultDeviceId === null) return;
+    mic.listen = !mic.listen;
+    this.#send("mic:listen", () => api.setMicListen(this.data?.mic.listen ?? mic.listen));
+  }
+
+  setMicDevice(deviceId: string): void {
+    const mic = this.data?.mic;
+    if (!mic || mic.defaultDeviceId === deviceId) return;
+    mic.defaultDeviceId = deviceId;
+    this.#send("mic:device", async () => {
+      const next = await api.setMicDevice(deviceId);
+      // La clave de este cambio sigue ocupada: se conserva lo optimista.
+      if (this.data) this.data.mic = this.#withPendingMic(next);
+    });
   }
 
   /** Mueve una app a un canal (o a "Sin asignar" con `null`). Devuelve
@@ -465,6 +506,17 @@ class Mixer {
     for (const app of apps) {
       if (app.active) this.heard.add(app.exe);
     }
+  }
+
+  /** Un aviso de Rust no pisa lo que el usuario está cambiando ahora mismo. */
+  #withPendingMic(mic: MicState): MicState {
+    const current = this.data?.mic;
+    if (!current) return mic;
+    if (this.#slots.has("mic:volume")) mic.volume = current.volume;
+    if (this.#slots.has("mic:mute")) mic.muted = current.muted;
+    if (this.#slots.has("mic:listen")) mic.listen = current.listen;
+    if (this.#slots.has("mic:device")) mic.defaultDeviceId = current.defaultDeviceId;
+    return mic;
   }
 
   #withPendingAssigns(apps: AppInfo[]): AppInfo[] {

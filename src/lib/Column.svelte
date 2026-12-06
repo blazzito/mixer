@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Una columna del mezclador (Maestro o un canal): cabecera, salida, slider
-  // con medidor, porcentaje + silencio y la zona de apps donde se sueltan.
+  // Una columna del mezclador (Micrófono, Maestro o un canal): cabecera,
+  // dispositivo, slider con medidor, porcentaje + silencio y la zona de apps
+  // (donde se sueltan, salvo en el Micrófono, que solo las muestra).
   import type { Snippet } from "svelte";
   import { flip } from "svelte/animate";
   import type { AppInfo } from "./api";
@@ -30,6 +31,10 @@
     onmute,
     channelId,
     onedit,
+    icons = { on: "speaker", off: "muted" },
+    controls,
+    zoneBody,
+    inactive = false,
   }: {
     title: string;
     icon: IconName;
@@ -51,15 +56,24 @@
     /** Solo en los canales (no en Maestro): permite reordenar y editar. */
     channelId?: string;
     onedit?: () => void;
+    /** Íconos del botón de silencio: con sonido (`on`) y silenciado (`off`). */
+    icons?: { on: IconName; off: IconName };
+    /** Más botones junto al de silencio. */
+    controls?: Snippet;
+    /** Contenido propio de la zona de apps: no admite soltar apps. */
+    zoneBody?: Snippet;
+    /** Sin dispositivo: slider y botones apagados. */
+    inactive?: boolean;
   } = $props();
 
-  const target = $derived(drag.app !== null && drag.over === zone);
+  const target = $derived(!zoneBody && drag.app !== null && drag.over === zone);
   const moving = $derived(channelId !== undefined && reorder.id === channelId);
 </script>
 
 <section
   class="column"
   class:muted
+  class:inactive
   class:moving
   style:--color={color}
   aria-label={title}
@@ -94,11 +108,11 @@
 
   <div class="device">{@render device()}</div>
 
-  <div class="percent">
+  <div class="percent" inert={inactive}>
     <PercentInput value={volume} label="Volumen de {title}" onchange={onvolume} />
   </div>
 
-  <div class="slider">
+  <div class="slider" inert={inactive}>
     <VSlider value={volume} {color} {level} {muted} label="Volumen de {title}" onchange={onvolume} />
   </div>
 
@@ -107,18 +121,23 @@
       type="button"
       class="mute"
       class:on={muted}
+      disabled={inactive}
       aria-pressed={muted}
       aria-label={muted ? `Activar sonido de ${title}` : `Silenciar ${title}`}
       title={muted ? "Activar sonido" : "Silenciar"}
       onclick={onmute}
     >
-      <Icon name={muted ? "muted" : "speaker"} size={18} />
+      <Icon name={muted ? icons.off : icons.on} size={18} />
     </button>
+    {@render controls?.()}
   </div>
 
-  <div class="zone" class:target data-zone={zone}>
+  <div class="zone" class:target data-zone={zoneBody ? undefined : zone}>
     <h3>{zoneTitle}</h3>
     <div class="apps" role="list">
+      {#if zoneBody}
+        {@render zoneBody()}
+      {:else}
       {#each apps as app (app.exe)}
         <div class="slot" animate:flip={{ duration: motionMs(DROP_MS) }}>
           <AppChip {app} {color} {zone} />
@@ -126,6 +145,7 @@
       {:else}
         <p class="empty">{emptyText}</p>
       {/each}
+      {/if}
       {@render zoneFooter?.()}
     </div>
   </div>
@@ -258,9 +278,20 @@
     padding: var(--space-2) 0;
   }
 
+  /* Sin dispositivo: nada que mover (además, `inert` y `disabled`). */
+  .inactive :is(.percent, .slider),
+  .mute:disabled {
+    opacity: 0.4;
+  }
+
+  .mute:disabled {
+    cursor: default;
+  }
+
   .controls {
     display: flex;
     justify-content: center;
+    gap: var(--space-2);
     padding: var(--space-1) var(--space-3) var(--space-3);
   }
 

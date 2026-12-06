@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Mezclador: columna Maestro (con las apps sin asignar) y una por canal.
+  // Mezclador: columna Micrófono, columna Maestro (con las apps sin asignar)
+  // y una por canal.
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import ChannelEditor from "./lib/ChannelEditor.svelte";
@@ -11,6 +12,7 @@
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
+  import MicColumn from "./lib/MicColumn.svelte";
   import { api } from "./lib/api";
   import { drag } from "./lib/drag.svelte";
   import Icon from "./lib/Icon.svelte";
@@ -97,6 +99,8 @@
     {/if}
 
     <main class="board" bind:this={board}>
+      <MicColumn />
+
       <Column
         title="Maestro"
         icon="sliders"

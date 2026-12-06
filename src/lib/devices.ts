@@ -7,6 +7,7 @@ const KIND_ICONS: Record<DeviceKind, IconName> = {
   speakers: "speaker",
   display: "monitor",
   digital: "speaker",
+  microphone: "mic",
   other: "speaker",
 };
 

@@ -10,13 +10,18 @@
 use std::sync::Arc;
 
 use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
 use windows::Win32::Media::Audio::{
-    AudioSessionDisconnectReason, AudioSessionState, DEVICE_STATE, EDataFlow, ERole,
-    IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionNotification,
-    IAudioSessionNotification_Impl, IMMNotificationClient, IMMNotificationClient_Impl, eRender,
+    AUDIO_VOLUME_NOTIFICATION_DATA, AudioSessionDisconnectReason, AudioSessionState, DEVICE_STATE,
+    EDataFlow, ERole, IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl,
+    IAudioSessionNotification, IAudioSessionNotification_Impl, IMMNotificationClient,
+    IMMNotificationClient_Impl, eCapture, eRender,
 };
 use windows::core::{BOOL, GUID, PCWSTR, Ref, Result, implement};
 
+use super::device_policy::LISTEN_FMTID;
 use super::sessions::MIXER_EVENT_CONTEXT;
 
 /// Qué cambió. El motor decide qué volver a consultar.
@@ -28,6 +33,11 @@ pub enum AudioEvent {
     SessionsChanged,
     /// Alguien que no es Mixer cambió el volumen o el silencio de una sesión.
     ExternalVolumeChange,
+    /// Cambió el micrófono predeterminado de Windows.
+    InputsChanged,
+    /// Alguien que no es Mixer cambió el volumen o silencio de un dispositivo
+    /// vigilado, o su "Escuchar este dispositivo".
+    EndpointChanged,
 }
 
 /// Destino de los avisos. Debe ser rápido y no entrar en pánico.
@@ -65,12 +75,17 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, _role: ERole, _id: &PCWSTR) -> Result<()> {
         if flow == eRender {
             (self.sink)(AudioEvent::DevicesChanged);
+        } else if flow == eCapture {
+            (self.sink)(AudioEvent::InputsChanged);
         }
         Ok(())
     }
 
-    fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> Result<()> {
-        // Llega muy a menudo (formato, volumen del endpoint…); no nos interesa.
+    fn OnPropertyValueChanged(&self, _id: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
+        // Llega muy a menudo (formato, volumen…); solo interesa "Escuchar".
+        if key.fmtid == LISTEN_FMTID {
+            (self.sink)(AudioEvent::EndpointChanged);
+        }
         Ok(())
     }
 }
@@ -148,6 +163,32 @@ impl IAudioSessionEvents_Impl for SessionEventsCallback_Impl {
 
     fn OnSessionDisconnected(&self, _reason: AudioSessionDisconnectReason) -> Result<()> {
         (self.sink)(AudioEvent::SessionsChanged);
+        Ok(())
+    }
+}
+
+// --- Volumen de un dispositivo ------------------------------------------------
+
+#[implement(IAudioEndpointVolumeCallback)]
+pub(crate) struct EndpointVolumeCallback {
+    sink: EventSink,
+}
+
+impl EndpointVolumeCallback {
+    pub(crate) fn new(sink: EventSink) -> Self {
+        Self { sink }
+    }
+}
+
+impl IAudioEndpointVolumeCallback_Impl for EndpointVolumeCallback_Impl {
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        // SAFETY: Windows pasa un puntero nulo o uno válido durante toda la
+        // llamada; `as_ref` maneja el nulo y solo se lee el GUID de contexto.
+        let ours =
+            unsafe { data.as_ref() }.is_some_and(|d| d.guidEventContext == MIXER_EVENT_CONTEXT);
+        if !ours {
+            (self.sink)(AudioEvent::EndpointChanged);
+        }
         Ok(())
     }
 }

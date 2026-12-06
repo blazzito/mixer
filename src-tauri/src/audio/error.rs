@@ -41,6 +41,14 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+impl AudioError {
+    /// Windows negó el acceso (p. ej. la privacidad del micrófono).
+    pub fn is_access_denied(&self) -> bool {
+        // E_ACCESSDENIED
+        matches!(self, Self::Windows { code, .. } if *code as u32 == 0x8007_0005)
+    }
+}
+
 /// Añade contexto a un `windows::core::Result`.
 pub(crate) trait Context<T> {
     fn ctx(self, context: &'static str) -> Result<T, AudioError>;

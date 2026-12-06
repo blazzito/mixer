@@ -93,6 +93,10 @@ pub fn run() -> Result<(), String> {
             commands::window_start_drag,
             commands::window_is_maximized,
             commands::window_ready,
+            commands::set_mic_device,
+            commands::set_mic_volume,
+            commands::set_mic_mute,
+            commands::set_mic_listen,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
@@ -173,6 +177,12 @@ pub fn run() -> Result<(), String> {
                     WINDOW_MAXIMIZED,
                     window.is_maximized().unwrap_or(false),
                 );
+            }
+            if let tauri::WindowEvent::Focused(focused) = event
+                && let Some(engine) = window.try_state::<EngineHandle>()
+            {
+                // El micrófono del medidor solo se abre con Mixer enfocado.
+                engine.post(Request::SetWindowFocused { focused: *focused });
             }
             if matches!(
                 event,

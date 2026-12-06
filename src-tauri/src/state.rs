@@ -229,6 +229,8 @@ pub enum ConfigError {
     InvalidOrder,
     /// El archivo cargado no cumple las reglas (solo al leer de disco).
     InvalidFile(String),
+    /// Windows no dejó hacer el cambio (el texto se muestra tal cual).
+    Audio(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -259,6 +261,7 @@ impl fmt::Display for ConfigError {
                 "El nuevo orden no contiene exactamente los canales actuales."
             ),
             Self::InvalidFile(why) => write!(f, "Configuración no válida: {why}"),
+            Self::Audio(why) => f.write_str(why),
         }
     }
 }

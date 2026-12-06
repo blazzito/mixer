@@ -1,25 +1,28 @@
-//! Dispositivos de salida (IMMDeviceEnumerator).
+//! Dispositivos de salida y de entrada (IMMDeviceEnumerator).
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, MMDeviceEnumerator,
-    PKEY_AudioEndpoint_FormFactor, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, eCapture, eCommunications, eConsole,
+    eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PropVariantToStringAlloc, PropVariantToUInt32,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
+use windows::core::HSTRING;
 
 use std::marker::PhantomData;
 
 use super::com::{CoTaskMemString, ComThread};
+use super::endpoint::Endpoint;
 use super::error::Context;
 use super::notify::{DeviceCallback, EventSink};
 use super::sessions::DeviceSessions;
 use super::{AudioError, AudioResult};
 
-/// Una salida de audio activa.
+/// Un dispositivo de audio activo (salida o entrada).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceInfo {
     /// Id del endpoint, p. ej. `{0.0.0.00000000}.{guid}`.
@@ -30,7 +33,7 @@ pub struct DeviceInfo {
     pub kind: DeviceKind,
 }
 
-/// Tipo de salida según el "form factor" que Windows guarda del endpoint.
+/// Tipo de dispositivo según el "form factor" que Windows guarda del endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeviceKind {
@@ -40,6 +43,7 @@ pub enum DeviceKind {
     Display,
     /// Salida digital (S/PDIF, passthrough).
     Digital,
+    Microphone,
     Other,
 }
 
@@ -51,7 +55,17 @@ impl DeviceKind {
             1 => Self::Speakers,
             9 => Self::Display,     // DigitalAudioDisplayDevice
             7 | 8 => Self::Digital, // UnknownDigitalPassthrough, SPDIF
+            4 => Self::Microphone,
             _ => Self::Other,
+        }
+    }
+
+    /// En las entradas: auriculares con micrófono o, si no, micrófono (los
+    /// de "línea" o tipo desconocido también son micrófonos para el usuario).
+    fn input_from_form_factor(value: u32) -> Self {
+        match value {
+            3 | 5 | 6 => Self::Headphones,
+            _ => Self::Microphone,
         }
     }
 }
@@ -94,8 +108,14 @@ impl<'com> DeviceEnumerator<'com> {
     /// Un gestor de sesiones por cada salida activa. Con `sink`, cada uno avisa
     /// cuando aparece una sesión nueva. Las salidas que fallan se saltan.
     pub fn session_hubs(&self, sink: Option<&EventSink>) -> AudioResult<Vec<DeviceSessions<'com>>> {
-        Ok(self
-            .active_outputs()?
+        Self::hubs(self.active_outputs()?, sink)
+    }
+
+    fn hubs(
+        devices: Vec<(String, IMMDevice)>,
+        sink: Option<&EventSink>,
+    ) -> AudioResult<Vec<DeviceSessions<'com>>> {
+        Ok(devices
             .into_iter()
             .filter_map(|(id, device)| DeviceSessions::open(id, &device, sink).ok())
             .collect())
@@ -103,13 +123,24 @@ impl<'com> DeviceEnumerator<'com> {
 
     /// Salidas activas (conectadas y habilitadas) con id y nombre.
     pub fn outputs(&self) -> AudioResult<Vec<DeviceInfo>> {
-        self.active_outputs()?
+        Self::infos(self.active_outputs()?, DeviceKind::from_form_factor)
+    }
+
+    /// Entradas activas (micrófonos) con id y nombre.
+    pub fn inputs(&self) -> AudioResult<Vec<DeviceInfo>> {
+        Self::infos(self.active(eCapture)?, DeviceKind::input_from_form_factor)
+    }
+
+    fn infos(
+        devices: Vec<(String, IMMDevice)>,
+        kind: fn(u32) -> DeviceKind,
+    ) -> AudioResult<Vec<DeviceInfo>> {
+        devices
             .into_iter()
             .map(|(id, device)| {
                 Ok(DeviceInfo {
                     name: friendly_name(&device).unwrap_or_else(|_| id.clone()),
-                    kind: form_factor(&device)
-                        .map_or(DeviceKind::Other, DeviceKind::from_form_factor),
+                    kind: form_factor(&device).map_or(DeviceKind::Other, kind),
                     id,
                 })
             })
@@ -118,8 +149,22 @@ impl<'com> DeviceEnumerator<'com> {
 
     /// Salida predeterminada de Windows (rol consola). `None` si no hay ninguna.
     pub fn default_output_id(&self) -> AudioResult<Option<String>> {
+        self.default_id(eRender, eConsole)
+    }
+
+    /// Entrada predeterminada de Windows (rol consola). `None` si no hay ninguna.
+    pub fn default_input_id(&self) -> AudioResult<Option<String>> {
+        self.default_id(eCapture, eConsole)
+    }
+
+    /// Entrada predeterminada para comunicaciones (apps de llamadas).
+    pub fn default_communications_input_id(&self) -> AudioResult<Option<String>> {
+        self.default_id(eCapture, eCommunications)
+    }
+
+    fn default_id(&self, flow: EDataFlow, role: ERole) -> AudioResult<Option<String>> {
         // SAFETY: `inner` es un IMMDeviceEnumerator válido; los argumentos son enums válidos.
-        match unsafe { self.inner.GetDefaultAudioEndpoint(eRender, eConsole) } {
+        match unsafe { self.inner.GetDefaultAudioEndpoint(flow, role) } {
             Ok(device) => device_id(&device).map(Some),
             // E_NOTFOUND (0x80070490): no hay ninguna salida conectada.
             Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
@@ -129,8 +174,22 @@ impl<'com> DeviceEnumerator<'com> {
 
     /// Pares (id, dispositivo) de las salidas activas. Para uso interno del módulo.
     pub(crate) fn active_outputs(&self) -> AudioResult<Vec<(String, IMMDevice)>> {
-        // SAFETY: `inner` es válido; eRender + DEVICE_STATE_ACTIVE son valores documentados.
-        let collection = unsafe { self.inner.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
+        self.active(eRender)
+    }
+
+    /// Abre un dispositivo por su id para leer y cambiar su volumen, nivel,
+    /// etc. Falla si el id no existe (p. ej. se desconectó).
+    pub fn endpoint(&self, id: &str) -> AudioResult<Endpoint<'com>> {
+        let wide = HSTRING::from(id);
+        // SAFETY: `inner` es válido y `wide` es una cadena terminada en NUL
+        // que vive más que la llamada (la API no se queda con ella).
+        let device = unsafe { self.inner.GetDevice(&wide) }.ctx("GetDevice")?;
+        Ok(Endpoint::new(id.to_owned(), device))
+    }
+
+    fn active(&self, flow: EDataFlow) -> AudioResult<Vec<(String, IMMDevice)>> {
+        // SAFETY: `inner` es válido; el flujo y DEVICE_STATE_ACTIVE son valores documentados.
+        let collection = unsafe { self.inner.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }
             .ctx("EnumAudioEndpoints")?;
         // SAFETY: `collection` es un IMMDeviceCollection válido.
         let count = unsafe { collection.GetCount() }.ctx("IMMDeviceCollection::GetCount")?;
