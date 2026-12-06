@@ -13,6 +13,7 @@ import {
   type ChannelPatch,
   type Device,
   type LevelsPayload,
+  type Master,
   type MicState,
   type MixerState,
   type Settings,
@@ -59,6 +60,7 @@ class Mixer {
   levels = $state<LevelsPayload>({
     channels: {},
     unassigned: 0,
+    master: 0,
     mic: 0,
     micApps: {},
   });
@@ -84,6 +86,8 @@ class Mixer {
   #resyncWanted = false;
   #stateSeq = 0;
   #settingsSeq = 0;
+  /** Último estado del Maestro que mandó Rust (se aplica al terminar un cambio). */
+  #lastMaster: Master | null = null;
   #dismissed = new Set<string>();
   #chain: Promise<void> = Promise.resolve();
   #busy = 0;
@@ -105,8 +109,11 @@ class Mixer {
           this.levels = payload;
         }),
         events.onMaster((master) => {
-          // Si hay un cambio del Maestro en camino desde aquí, ese manda.
-          if (this.data && !this.#slots.has("master")) this.data.master = master;
+          // El campo que se está cambiando desde aquí manda; el otro (p. ej.
+          // la tecla de silencio durante un arrastre) se acepta. Al terminar
+          // el cambio en curso se aplica el último aviso (`#send`).
+          this.#lastMaster = master;
+          if (this.data) this.data.master = this.#withPendingMaster(master);
         }),
         events.onConfirmReset(() => {
           this.confirmingReset = true;
@@ -176,15 +183,21 @@ class Mixer {
   // --- Acciones --------------------------------------------------------------
 
   setMasterVolume(volume: number): void {
-    if (!this.data) return;
+    if (!this.data || this.data.master.volume === null) return;
     this.data.master.volume = volume;
-    this.#sendMaster();
+    this.#send("master:volume", () => {
+      const current = this.data?.master.volume;
+      return current == null ? Promise.resolve() : api.setMaster({ volume: current });
+    });
   }
 
   toggleMasterMute(): void {
-    if (!this.data) return;
+    if (!this.data || this.data.master.volume === null) return;
     this.data.master.muted = !this.data.master.muted;
-    this.#sendMaster();
+    this.#send("master:mute", () => {
+      const muted = this.data?.master.muted;
+      return muted === undefined ? Promise.resolve() : api.setMaster({ muted });
+    });
   }
 
   setChannelVolume(id: string, volume: number): void {
@@ -454,15 +467,6 @@ class Mixer {
     }
   }
 
-  #sendMaster(): void {
-    this.#send("master", () => {
-      const master = this.data?.master;
-      return master
-        ? api.setMaster(master.volume, master.muted)
-        : Promise.resolve();
-    });
-  }
-
   /** Una llamada en curso por clave; si llegan más mientras tanto, solo se
    * manda la última. Así arrastrar un slider no encola cientos de peticiones. */
   #send(key: string, call: Call): void {
@@ -485,6 +489,8 @@ class Mixer {
         current = mine.next;
       }
       this.#slots.delete(key);
+      if (key.startsWith("master:") && this.#lastMaster && this.data)
+        this.data.master = this.#withPendingMaster(this.#lastMaster);
       if (key.startsWith("assign:"))
         this.#pendingAssign.delete(key.slice("assign:".length));
       this.#maybeResync();
@@ -506,6 +512,15 @@ class Mixer {
     for (const app of apps) {
       if (app.active) this.heard.add(app.exe);
     }
+  }
+
+  /** Del aviso del Maestro, todo menos el campo que se está cambiando aquí. */
+  #withPendingMaster(master: Master): Master {
+    const current = this.data?.master;
+    return {
+      volume: current && this.#slots.has("master:volume") ? current.volume : master.volume,
+      muted: current && this.#slots.has("master:mute") ? current.muted : master.muted,
+    };
   }
 
   /** Un aviso de Rust no pisa lo que el usuario está cambiando ahora mismo. */

@@ -21,7 +21,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree, STGM_READ};
 
 use super::com::{CoTaskMemString, ComThread};
 use super::error::Context;
-use super::notify::{EndpointVolumeCallback, EventSink};
+use super::notify::{AudioEvent, EndpointVolumeCallback, EventSink};
 use super::sessions::{DeviceSessions, MIXER_EVENT_CONTEXT};
 use super::{AudioError, AudioResult};
 
@@ -78,17 +78,20 @@ impl<'com> Endpoint<'com> {
         Some(unsafe { CoTaskMemString::from_raw(text) }.to_string_lossy())
     }
 
-    /// Volumen y silencio de Windows de este dispositivo. Con `sink`, avisa
-    /// cuando otro programa (o Windows) los cambia.
-    pub fn volume(&self, sink: Option<&EventSink>) -> AudioResult<EndpointVolume<'com>> {
+    /// Volumen y silencio de Windows de este dispositivo. Con `watch`, manda
+    /// ese aviso cuando otro programa (o Windows) los cambia.
+    pub fn volume(
+        &self,
+        watch: Option<(&EventSink, AudioEvent)>,
+    ) -> AudioResult<EndpointVolume<'com>> {
         // SAFETY: `device` es un IMMDevice vivo; sin parámetros de activación.
         let inner: IAudioEndpointVolume = unsafe { self.device.Activate(CLSCTX_ALL, None) }
             .ctx("Activate(IAudioEndpointVolume)")?;
-        let callback = match sink {
+        let callback = match watch {
             None => None,
-            Some(sink) => {
+            Some((sink, event)) => {
                 let callback: IAudioEndpointVolumeCallback =
-                    EndpointVolumeCallback::new(sink.clone()).into();
+                    EndpointVolumeCallback::new(sink.clone(), event).into();
                 // SAFETY: `inner` está vivo y Windows retiene `callback`
                 // (AddRef) mientras esté registrado.
                 unsafe { inner.RegisterControlChangeNotify(&callback) }

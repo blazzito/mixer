@@ -3,8 +3,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+/** El Maestro: volumen y silencio de Windows de la salida predeterminada. */
 export interface Master {
-  volume: number;
+  /** null si no hay salida o Windows no deja leer su volumen. */
+  volume: number | null;
   muted: boolean;
 }
 
@@ -101,6 +103,8 @@ export interface DevicesPayload {
 export interface LevelsPayload {
   channels: Record<string, number>;
   unassigned: number;
+  /** Lo que sale por la salida predeterminada (0 si está en silencio). */
+  master: number;
   /** Lo que capta el micrófono (0 si está en silencio). */
   mic: number;
   /** Nivel que recibe cada app que usa un micrófono, por exe. */
@@ -124,8 +128,9 @@ export type UpdateStatus =
 
 export const api = {
   getState: () => invoke<MixerState>("get_state"),
-  setMaster: (volume: number, muted: boolean) =>
-    invoke("set_master", { volume, muted }),
+  /** Solo lo que cambia: volumen, silencio o ambos. */
+  setMaster: (patch: { volume?: number; muted?: boolean }) =>
+    invoke("set_master", { volume: patch.volume ?? null, muted: patch.muted ?? null }),
   setChannelVolume: (id: string, volume: number) =>
     invoke("set_channel_volume", { id, volume }),
   setChannelMute: (id: string, muted: boolean) =>
@@ -176,7 +181,7 @@ export const events = {
     listen<DevicesPayload>("devices-changed", (e) => cb(e.payload)),
   onLevels: (cb: (payload: LevelsPayload) => void): Promise<UnlistenFn> =>
     listen<LevelsPayload>("levels", (e) => cb(e.payload)),
-  /** El Maestro cambió (p. ej. "Silenciar todo" en la bandeja). */
+  /** El Maestro cambió (desde la bandeja, el dial, el teclado o Windows). */
   onMaster: (cb: (master: Master) => void): Promise<UnlistenFn> =>
     listen<Master>("master-changed", (e) => cb(e.payload)),
   /** La bandeja pide confirmar "Restablecer audio de Windows". */

@@ -30,7 +30,7 @@ use crate::audio::{icons, process};
 use crate::encode;
 use crate::logs;
 use crate::state::{
-    self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded, Master,
+    self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded,
     Settings, WindowState,
 };
 
@@ -60,6 +60,9 @@ const MIC_POLICY_UNAVAILABLE: &str =
     "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
 const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
 const NO_MIC: &str = "No hay ningún micrófono conectado.";
+const NO_OUTPUT: &str = "No hay ninguna salida de audio predeterminada.";
+const MASTER_CHANGE_FAILED: &str =
+    "Windows no dejó cambiar el volumen de la salida predeterminada.";
 /// Aviso si Windows no deja devolver las apps a su salida predeterminada.
 const RESET_ROUTES_FAILED: &str = "No se pudo devolver todas las apps al dispositivo predeterminado de Windows. Puedes hacerlo desde Configuración > Sonido > Mezclador de volumen.";
 
@@ -68,7 +71,8 @@ pub mod events {
     pub const SESSIONS_CHANGED: &str = "sessions-changed";
     pub const DEVICES_CHANGED: &str = "devices-changed";
     pub const LEVELS: &str = "levels";
-    /// Cambió el Maestro (también desde la bandeja). Payload: `Master`.
+    /// Cambió el Maestro: el volumen de Windows de la salida predeterminada
+    /// (desde Mixer, la bandeja, el dial o Windows). Payload: `MasterView`.
     pub const MASTER_CHANGED: &str = "master-changed";
     /// Cambió algo del micrófono (dispositivo, volumen, apps…). Payload: `MicView`.
     pub const MIC_CHANGED: &str = "mic-changed";
@@ -83,9 +87,11 @@ pub trait UiSink: Send + 'static {
 #[derive(Debug)]
 pub enum Request {
     GetState,
+    /// Maestro: volumen y/o silencio de Windows de la salida predeterminada
+    /// (por separado, así un cambio no reescribe el otro con un valor viejo).
     SetMaster {
-        volume: f32,
-        muted: bool,
+        volume: Option<f32>,
+        muted: Option<bool>,
     },
     SetChannelVolume {
         id: String,
@@ -159,6 +165,8 @@ pub enum Request {
     SetMicListen {
         enabled: bool,
     },
+    /// Vuelve a mandar el estado del Maestro (la bandeja, al crearse).
+    EmitMaster,
     /// La ventana ganó o perdió el foco.
     SetWindowFocused {
         focused: bool,
@@ -317,7 +325,7 @@ struct ChannelView<'a> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StateView<'a> {
-    master: &'a Master,
+    master: MasterView,
     channels: Vec<ChannelView<'a>>,
     devices: &'a [DeviceInfo],
     default_device_id: Option<&'a str>,
@@ -329,6 +337,21 @@ struct StateView<'a> {
     policy_available: bool,
     mic: MicView<'a>,
     warnings: &'a [String],
+}
+
+/// El Maestro: volumen y silencio de Windows de la salida predeterminada.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MasterView {
+    /// `None` si no hay salida o Windows no deja leer su volumen.
+    volume: Option<f32>,
+    muted: bool,
+}
+
+/// Volumen de Windows de la salida predeterminada (el Maestro).
+struct OutputMaster<'com> {
+    id: String,
+    volume: EndpointVolume<'com>,
 }
 
 /// Una app que está usando un micrófono.
@@ -407,7 +430,9 @@ struct Pending {
     external_volume: bool,
     /// Cambió el micrófono predeterminado.
     inputs: bool,
-    /// Cambió el volumen, silencio o "Escuchar" del micrófono desde fuera.
+    /// Alguien cambió el volumen o silencio de la salida predeterminada.
+    master: bool,
+    /// Alguien cambió el volumen, silencio o "Escuchar" del micrófono.
     mic: bool,
 }
 
@@ -448,6 +473,8 @@ struct Engine<'com, U: UiSink> {
     /// Reaplicaciones recientes por app ante cambios externos (ver `REAPPLY_LIMIT`).
     reapplied: HashMap<String, (Instant, u32)>,
     last_liveness: Instant,
+    /// El Maestro: volumen de Windows de la salida predeterminada.
+    master: Option<OutputMaster<'com>>,
     device_policy: Option<DevicePolicy<'com>>,
     inputs: Vec<DeviceInfo>,
     mic: Option<Mic<'com>>,
@@ -513,6 +540,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             released: HashMap::new(),
             reapplied: HashMap::new(),
             last_liveness: Instant::now(),
+            master: None,
             device_policy,
             inputs: Vec::new(),
             mic: None,
@@ -524,6 +552,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
         engine.refresh_devices();
         engine.refresh_inputs();
         engine.refresh_sessions();
+        if engine.config.fold_legacy_master() {
+            // Config de una 0.1.x: su Maestro pasa a los canales (ver state.rs).
+            engine.mark_dirty();
+        }
         engine.apply_all();
         engine.update_apps();
         Ok(engine)
@@ -578,7 +610,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Msg::Audio(AudioEvent::SessionsChanged) => pending.sessions = true,
             Msg::Audio(AudioEvent::ExternalVolumeChange) => pending.external_volume = true,
             Msg::Audio(AudioEvent::InputsChanged) => pending.inputs = true,
-            Msg::Audio(AudioEvent::EndpointChanged) => pending.mic = true,
+            Msg::Audio(AudioEvent::OutputVolumeChanged) => pending.master = true,
+            Msg::Audio(AudioEvent::MicChanged) => pending.mic = true,
             Msg::Shutdown => return false,
         }
         true
@@ -587,6 +620,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
     fn process(&mut self, pending: Pending) {
         if pending.devices {
             self.refresh_devices();
+            self.emit_master();
+        } else if pending.master {
+            // El dial, el teclado o Windows movieron el volumen de la salida.
+            self.emit_master();
         }
         if pending.devices || pending.inputs {
             self.refresh_inputs();
@@ -695,6 +732,19 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 ..Pending::default()
             });
             self.check_mic_stream();
+            if self
+                .master
+                .as_ref()
+                .is_some_and(|m| m.volume.level().is_err())
+            {
+                logs::warn("La salida predeterminada dejó de responder; se vuelve a abrir");
+                self.master = None;
+                self.master = self
+                    .default_output
+                    .clone()
+                    .and_then(|id| self.open_master(id));
+                self.emit_master();
+            }
             if self.refresh_mic_apps() {
                 self.emit_mic();
             }
@@ -707,14 +757,24 @@ impl<'com, U: UiSink> Engine<'com, U> {
         match request {
             Request::GetState => return Ok(self.state_json()),
             Request::SetMaster { volume, muted } => {
-                self.config.set_master(volume, muted)?;
-                self.apply_volumes();
+                let volume = volume.map(state::check_volume).transpose()?;
+                self.with_master(|v| {
+                    if let Some(volume) = volume {
+                        v.set_level(volume)?;
+                    }
+                    if let Some(muted) = muted {
+                        v.set_muted(muted)?;
+                    }
+                    Ok(())
+                })?;
+                // Para la bandeja (la interfaz ya lo muestra).
                 self.emit_master();
+                return Ok(Value::Null);
             }
             Request::SetMasterMuted { muted } => {
-                self.config.master.muted = muted;
-                self.apply_volumes();
+                self.with_master(|v| v.set_muted(muted))?;
                 self.emit_master();
+                return Ok(Value::Null);
             }
             Request::SetSettings { settings } => self.config.settings = settings,
             Request::SetWindowState { state } => {
@@ -872,6 +932,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.emit_mic();
                 return Ok(Value::Null);
             }
+            Request::EmitMaster => {
+                self.emit_master();
+                return Ok(Value::Null);
+            }
             Request::SetWindowFocused { focused } => {
                 self.window_focused = focused;
                 self.sync_mic_stream();
@@ -904,10 +968,30 @@ impl<'com, U: UiSink> Engine<'com, U> {
         })
     }
 
+    /// Aplica un cambio al volumen de Windows de la salida predeterminada.
+    fn with_master(
+        &self,
+        change: impl FnOnce(&EndpointVolume<'com>) -> crate::audio::AudioResult<()>,
+    ) -> Result<(), ConfigError> {
+        let master = self.master.as_ref().ok_or(ConfigError::Audio(NO_OUTPUT))?;
+        change(&master.volume).map_err(|e| {
+            logs::warn(&format!("No se pudo cambiar el volumen de la salida: {e}"));
+            ConfigError::Audio(MASTER_CHANGE_FAILED)
+        })
+    }
+
+    fn master_view(&self) -> MasterView {
+        let volume = self.master.as_ref().map(|m| &m.volume);
+        MasterView {
+            volume: volume.and_then(|v| v.level().ok()),
+            muted: volume.is_some_and(|v| v.muted().unwrap_or(false)),
+        }
+    }
+
     fn emit_master(&self) {
         self.ui.emit(
             events::MASTER_CHANGED,
-            serde_json::to_value(&self.config.master).unwrap_or(Value::Null),
+            serde_json::to_value(self.master_view()).unwrap_or(Value::Null),
         );
     }
 
@@ -969,7 +1053,27 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Ok(outputs) => self.outputs = outputs,
             Err(e) => logs::warn(&format!("No se pudo listar las salidas: {e}")),
         }
-        self.default_output = self.devices.default_output_id().ok().flatten();
+        match self.devices.default_output_id() {
+            Ok(default) => self.default_output = default,
+            // Un error pasajero no cambia el Maestro: se conserva el actual.
+            Err(e) => logs::warn(&format!("No se pudo leer la salida predeterminada: {e}")),
+        }
+        let current = self.master.as_ref().map(|m| m.id.as_str());
+        let connected =
+            current.is_some_and(|id| self.outputs.iter().any(|d| d.id.eq_ignore_ascii_case(id)));
+        // También si dejó de responder (p. ej. se reinició el audio de Windows).
+        let dead = self
+            .master
+            .as_ref()
+            .is_some_and(|m| m.volume.level().is_err());
+        if current != self.default_output.as_deref() || !connected || dead {
+            // Primero se suelta el anterior (se da de baja su aviso).
+            self.master = None;
+            self.master = self
+                .default_output
+                .clone()
+                .and_then(|id| self.open_master(id));
+        }
 
         // Reabrir los gestores de sesiones (los viejos se dan de baja al soltarse).
         self.hubs.clear();
@@ -986,6 +1090,20 @@ impl<'com, U: UiSink> Engine<'com, U> {
             events::DEVICES_CHANGED,
             serde_json::to_value(view).unwrap_or(Value::Null),
         );
+    }
+
+    /// Abre el volumen de Windows de la salida `id`, con aviso de cambios externos.
+    fn open_master(&self, id: String) -> Option<OutputMaster<'com>> {
+        let endpoint = self
+            .devices
+            .endpoint(&id)
+            .map_err(|e| logs::warn(&format!("No se pudo abrir la salida predeterminada: {e}")))
+            .ok()?;
+        let volume = endpoint
+            .volume(Some((&self.sink, AudioEvent::OutputVolumeChanged)))
+            .map_err(|e| logs::warn(&format!("Sin volumen de la salida predeterminada: {e}")))
+            .ok()?;
+        Some(OutputMaster { id, volume })
     }
 
     /// Lista de micrófonos y el predeterminado. El micrófono abierto solo se
@@ -1028,7 +1146,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             .map_err(|e| logs::warn(&format!("No se pudo abrir el micrófono: {e}")))
             .ok()?;
         let volume = endpoint
-            .volume(Some(&self.sink))
+            .volume(Some((&self.sink, AudioEvent::MicChanged)))
             .map_err(|e| logs::warn(&format!("Sin volumen del micrófono: {e}")))
             .ok();
         let meter = endpoint
@@ -1247,7 +1365,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
         };
         let target = self.desired_output(channel);
         self.route(exe, target.as_deref());
-        self.set_exe_volume(exe, state::effective_volume(&self.config.master, channel));
+        self.set_exe_volume(exe, state::effective_volume(channel));
     }
 
     fn apply_all(&self) {
@@ -1256,15 +1374,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
         }
     }
 
-    /// Solo volúmenes (sin tocar salidas) de todas las apps asignadas.
-    fn apply_volumes(&self) {
-        for (exe, id) in &self.config.assignments {
-            if let Some(volume) = self.config.effective_volume(id) {
-                self.set_exe_volume(exe, volume);
-            }
-        }
-    }
-
+    /// Solo volúmenes (sin tocar salidas) de las apps de un canal.
     fn apply_channel_volumes(&self, channel_id: &str) {
         let Some(volume) = self.config.effective_volume(channel_id) else {
             return;
@@ -1440,7 +1550,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             .collect();
         self.ui.emit(
             events::LEVELS,
-            json!({ "channels": channels, "unassigned": 0.0, "mic": 0.0, "micApps": {} }),
+            json!({ "channels": channels, "unassigned": 0.0, "master": 0.0, "mic": 0.0, "micApps": {} }),
         );
     }
 
@@ -1453,11 +1563,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
             .map(|c| (c.id.as_str(), 0.0))
             .collect();
         let mut unassigned: f32 = 0.0;
+        let mut on_default: f32 = 0.0;
         for tracked in self.sessions.values() {
             let session = &tracked.session;
             // Windows da el pico *antes* del volumen de la sesión: se escala
-            // por ese volumen (que ya incluye maestro × canal, o 0 si está en
-            // silencio) para que el medidor muestre lo que de verdad suena.
+            // por ese volumen (el del canal, o 0 si está en silencio) para que
+            // el medidor muestre lo que de verdad suena.
             let peak = session.peak().unwrap_or(0.0) * session.volume().unwrap_or(1.0);
             let channel = session
                 .exe
@@ -1467,7 +1578,23 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 Some(level) => *level = level.max(peak),
                 None => unassigned = unassigned.max(peak),
             }
+            if self
+                .default_output
+                .as_deref()
+                .is_some_and(|id| session.device_id.eq_ignore_ascii_case(id))
+            {
+                on_default = on_default.max(peak);
+            }
         }
+        // Maestro: lo que suena por la salida predeterminada × su volumen de
+        // Windows (en silencio, nada). Se calcula así y no con el medidor del
+        // dispositivo, que según el aparato puede medir antes de ese volumen.
+        let master = self
+            .master
+            .as_ref()
+            .filter(|m| !m.volume.muted().unwrap_or(false))
+            .and_then(|m| m.volume.level().ok())
+            .map_or(0.0, |level| on_default * level);
         // Micrófono: lo que capta (en silencio, nada) y lo que recibe cada app.
         let mic = self
             .mic
@@ -1493,6 +1620,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             json!({
                 "channels": channels,
                 "unassigned": unassigned,
+                "master": master,
                 "mic": mic,
                 "micApps": mic_apps,
             }),
@@ -1513,7 +1641,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             })
             .collect();
         let view = StateView {
-            master: &self.config.master,
+            master: self.master_view(),
             channels,
             devices: &self.outputs,
             default_device_id: self.default_output.as_deref(),

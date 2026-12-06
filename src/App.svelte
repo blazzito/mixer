@@ -16,6 +16,7 @@
   import { api } from "./lib/api";
   import { drag } from "./lib/drag.svelte";
   import Icon from "./lib/Icon.svelte";
+  import { shortDeviceName } from "./lib/devices";
   import { iconOrDefault } from "./lib/icons";
   import { MAX_CHANNELS, mixer, UNASSIGNED } from "./lib/mixer.svelte";
   import { motionMs, reducedMotion } from "./lib/motion";
@@ -47,11 +48,6 @@
         behavior: reducedMotion() ? "auto" : "smooth",
       }));
   }
-
-  /** El Maestro escala todo: su medidor muestra el pico más alto. */
-  const masterLevel = $derived(
-    Math.max(mixer.levels.unassigned, ...Object.values(mixer.levels.channels)),
-  );
 
   // Tema elegido en la configuración (los colores están en theme.css).
   $effect(() => {
@@ -105,9 +101,10 @@
         title="Maestro"
         icon="sliders"
         color={MASTER_COLOR}
-        volume={data.master.volume}
+        volume={data.master.volume ?? 0}
         muted={data.master.muted}
-        level={masterLevel}
+        level={mixer.levels.master}
+        inactive={data.master.volume === null}
         zone={UNASSIGNED}
         zoneTitle="Sin asignar"
         emptyText={unassigned.silent.length > 0
@@ -134,11 +131,18 @@
           {/if}
         {/snippet}
         {#snippet device()}
+          {@const output = mixer.defaultDeviceName()}
+          {@const available = data.master.volume !== null}
           <div
             class="default-device"
-            title="Salida predeterminada de Windows: {mixer.defaultDeviceName() ?? 'ninguna'}"
+            title={!available
+              ? output
+                ? `Windows no deja leer el volumen de ${output}`
+                : "No hay ninguna salida de audio predeterminada"
+              : `Volumen de Windows de la salida predeterminada${output ? `: ${output}` : ""}. Los canales con otra salida no cambian con el Maestro.`}
           >
-            Todos los canales
+            <Icon name={available ? "windows" : "warning"} size={15} />
+            <span>{output ? shortDeviceName(output) : available ? "Salida predeterminada" : "Sin salida"}</span>
           </div>
         {/snippet}
       </Column>
@@ -360,6 +364,7 @@
   .default-device {
     display: flex;
     align-items: center;
+    gap: var(--space-2);
     height: 32px;
     padding: 0 var(--space-3);
     overflow: hidden;
@@ -367,6 +372,10 @@
     color: var(--text-secondary);
     font-size: 12.5px;
     white-space: nowrap;
+  }
+
+  .default-device span {
+    overflow: hidden;
     text-overflow: ellipsis;
   }
 

@@ -47,7 +47,12 @@ pub const ICONS: [&str; 12] = [
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     pub version: u32,
-    pub master: Master,
+    /// Maestro de las 0.1.x (volumen propio que multiplicaba cada canal). Desde
+    /// la 0.2.0 el Maestro es el volumen de Windows de la salida
+    /// predeterminada: se lee una vez para pasarlo a los canales
+    /// ([`Config::fold_legacy_master`]) y ya no se guarda.
+    #[serde(default, rename = "master", skip_serializing)]
+    pub legacy_master: Option<LegacyMaster>,
     pub channels: Vec<Channel>,
     /// exe en minúsculas -> id de canal.
     pub assignments: BTreeMap<String, String>,
@@ -66,6 +71,13 @@ pub struct Config {
     /// falta: config de la 0.1.x), se muestran las novedades de la actual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_version: Option<String>,
+}
+
+/// Maestro guardado por las 0.1.x.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LegacyMaster {
+    pub volume: f32,
+    pub muted: bool,
 }
 
 /// Geometría de la ventana en píxeles físicos: posición exterior y tamaño interior.
@@ -89,13 +101,6 @@ impl WindowState {
             && side.contains(&self.width)
             && side.contains(&self.height)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Master {
-    pub volume: f32,
-    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,10 +178,7 @@ impl Default for Config {
         };
         Self {
             version: CONFIG_VERSION,
-            master: Master {
-                volume: 1.0,
-                muted: false,
-            },
+            legacy_master: None,
             channels: vec![
                 channel("game", "En juego", "gamepad", "#2dd4a8", 0.5),
                 channel("chat", "Chat", "chat", "#3aa8f5", 0.7),
@@ -201,14 +203,11 @@ pub struct ChannelPatch {
     pub color: Option<String>,
 }
 
-/// Volumen que recibe cada app del canal: maestro × canal, o 0 si cualquiera
-/// de los dos está en silencio.
-pub fn effective_volume(master: &Master, channel: &Channel) -> f32 {
-    if master.muted || channel.muted {
-        0.0
-    } else {
-        (master.volume * channel.volume).clamp(0.0, 1.0)
-    }
+/// Volumen que recibe cada app del canal: el del canal, o 0 si está en
+/// silencio. (El Maestro es el volumen de Windows de la salida
+/// predeterminada: Windows lo aplica encima, no se multiplica aquí).
+pub fn effective_volume(channel: &Channel) -> f32 {
+    if channel.muted { 0.0 } else { channel.volume }
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +360,7 @@ impl Config {
 
     /// Volumen efectivo de las apps del canal `id`.
     pub fn effective_volume(&self, id: &str) -> Option<f32> {
-        self.channel(id).map(|c| effective_volume(&self.master, c))
+        self.channel(id).map(effective_volume)
     }
 
     /// Apps asignadas al canal `id`.
@@ -373,10 +372,21 @@ impl Config {
             .collect()
     }
 
-    pub fn set_master(&mut self, volume: f32, muted: bool) -> Result<(), ConfigError> {
-        self.master.volume = check_volume(volume)?;
-        self.master.muted = muted;
-        Ok(())
+    /// Pasa el Maestro de las 0.1.x a los canales para que nada suene distinto
+    /// tras actualizar: cada canal queda con maestro × canal y, si el Maestro
+    /// estaba en silencio, en silencio. Devuelve `true` si había algo que pasar
+    /// (hay que guardar). Un valor no válido se descarta.
+    pub fn fold_legacy_master(&mut self) -> bool {
+        let Some(master) = self.legacy_master.take() else {
+            return false;
+        };
+        if check_volume(master.volume).is_ok() {
+            for channel in &mut self.channels {
+                channel.volume = (channel.volume * master.volume).clamp(0.0, 1.0);
+                channel.muted |= master.muted;
+            }
+        }
+        true
     }
 
     pub fn set_channel_volume(&mut self, id: &str, volume: f32) -> Result<(), ConfigError> {
@@ -513,7 +523,6 @@ impl Config {
         if self.version != CONFIG_VERSION {
             return Err(invalid("versión desconocida"));
         }
-        check_volume(self.master.volume)?;
         if self.channels.len() > MAX_CHANNELS {
             return Err(ConfigError::TooManyChannels);
         }
@@ -678,11 +687,10 @@ mod tests {
     // --- volumen efectivo ---
 
     #[test]
-    fn volumen_efectivo_es_maestro_por_canal() {
-        let mut c = Config::default();
-        c.master.volume = 0.5;
-        assert_eq!(c.effective_volume("media"), Some(0.5)); // 0.5 × 1.0
-        assert_eq!(c.effective_volume("game"), Some(0.25)); // 0.5 × 0.5
+    fn volumen_efectivo_es_el_del_canal() {
+        let c = Config::default();
+        assert_eq!(c.effective_volume("media"), Some(1.0));
+        assert_eq!(c.effective_volume("game"), Some(0.5));
         assert_eq!(c.effective_volume("nada"), None);
     }
 
@@ -692,8 +700,47 @@ mod tests {
         c.set_channel_mute("chat", true).unwrap();
         assert_eq!(c.effective_volume("chat"), Some(0.0));
         assert_eq!(c.effective_volume("media"), Some(1.0));
-        c.set_master(1.0, true).unwrap();
-        assert_eq!(c.effective_volume("media"), Some(0.0));
+    }
+
+    #[test]
+    fn maestro_viejo_pasa_a_los_canales() {
+        let json = r##"{"version":1,"master":{"volume":0.4,"muted":false},"channels":[
+            {"id":"a","name":"A","icon":"music","color":"#112233","deviceId":null,"volume":0.5,"muted":false}
+        ],"assignments":{}}"##;
+        let mut c: Config = serde_json::from_str(json).unwrap();
+        assert!(c.validate().is_ok());
+        assert!(c.fold_legacy_master());
+        assert!((c.channels[0].volume - 0.2).abs() < 1e-6);
+        assert!(!c.channels[0].muted);
+        assert!(!c.fold_legacy_master(), "solo una vez");
+        assert!(!serde_json::to_string(&c).unwrap().contains("master"));
+    }
+
+    #[test]
+    fn maestro_viejo_en_silencio_silencia_los_canales() {
+        let mut c = Config {
+            legacy_master: Some(LegacyMaster {
+                volume: 1.0,
+                muted: true,
+            }),
+            ..Config::default()
+        };
+        assert!(c.fold_legacy_master());
+        assert!(c.channels.iter().all(|ch| ch.muted));
+    }
+
+    #[test]
+    fn maestro_viejo_no_valido_se_descarta() {
+        let mut c = Config {
+            legacy_master: Some(LegacyMaster {
+                volume: f32::NAN,
+                muted: true,
+            }),
+            ..Config::default()
+        };
+        let before = c.channels.clone();
+        assert!(c.fold_legacy_master());
+        assert_eq!(c.channels, before);
     }
 
     // --- validación de comandos ---
@@ -706,7 +753,6 @@ mod tests {
                 c.set_channel_volume("game", v),
                 Err(ConfigError::InvalidVolume)
             );
-            assert_eq!(c.set_master(v, false), Err(ConfigError::InvalidVolume));
         }
         assert!(c.set_channel_volume("game", 0.0).is_ok());
         assert!(c.set_channel_volume("game", 1.0).is_ok());

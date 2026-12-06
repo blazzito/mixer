@@ -53,7 +53,11 @@ pub async fn get_state(engine: State<'_, EngineHandle>) -> Reply {
 }
 
 #[tauri::command]
-pub async fn set_master(engine: State<'_, EngineHandle>, volume: f32, muted: bool) -> Reply {
+pub async fn set_master(
+    engine: State<'_, EngineHandle>,
+    volume: Option<f32>,
+    muted: Option<bool>,
+) -> Reply {
     call(engine, Request::SetMaster { volume, muted }).await
 }
 

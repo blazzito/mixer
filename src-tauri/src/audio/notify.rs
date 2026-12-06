@@ -35,9 +35,12 @@ pub enum AudioEvent {
     ExternalVolumeChange,
     /// Cambió el micrófono predeterminado de Windows.
     InputsChanged,
-    /// Alguien que no es Mixer cambió el volumen o silencio de un dispositivo
-    /// vigilado, o su "Escuchar este dispositivo".
-    EndpointChanged,
+    /// Alguien que no es Mixer cambió el volumen o silencio de la salida
+    /// predeterminada (el Maestro): el dial, las teclas de volumen, Windows…
+    OutputVolumeChanged,
+    /// Alguien que no es Mixer cambió el volumen, el silencio o "Escuchar
+    /// este dispositivo" del micrófono.
+    MicChanged,
 }
 
 /// Destino de los avisos. Debe ser rápido y no entrar en pánico.
@@ -84,7 +87,7 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
     fn OnPropertyValueChanged(&self, _id: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
         // Llega muy a menudo (formato, volumen…); solo interesa "Escuchar".
         if key.fmtid == LISTEN_FMTID {
-            (self.sink)(AudioEvent::EndpointChanged);
+            (self.sink)(AudioEvent::MicChanged);
         }
         Ok(())
     }
@@ -172,11 +175,13 @@ impl IAudioSessionEvents_Impl for SessionEventsCallback_Impl {
 #[implement(IAudioEndpointVolumeCallback)]
 pub(crate) struct EndpointVolumeCallback {
     sink: EventSink,
+    /// Qué aviso manda (depende de qué dispositivo se vigila).
+    event: AudioEvent,
 }
 
 impl EndpointVolumeCallback {
-    pub(crate) fn new(sink: EventSink) -> Self {
-        Self { sink }
+    pub(crate) fn new(sink: EventSink, event: AudioEvent) -> Self {
+        Self { sink, event }
     }
 }
 
@@ -187,7 +192,7 @@ impl IAudioEndpointVolumeCallback_Impl for EndpointVolumeCallback_Impl {
         let ours =
             unsafe { data.as_ref() }.is_some_and(|d| d.guidEventContext == MIXER_EVENT_CONTEXT);
         if !ours {
-            (self.sink)(AudioEvent::EndpointChanged);
+            (self.sink)(self.event);
         }
         Ok(())
     }

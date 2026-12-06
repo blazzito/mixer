@@ -1,6 +1,6 @@
 //! Ícono de la bandeja y la ventana principal (mostrar, ocultar, inicio).
 //!
-//! Menú: Abrir Mixer · Silenciar todo · Iniciar con Windows · Iniciar
+//! Menú: Abrir Mixer · Silenciar Maestro · Iniciar con Windows · Iniciar
 //! minimizado · Configuración… · Buscar actualizaciones… · Restablecer audio de Windows… ·
 //! Salir. Clic izquierdo en el
 //! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
@@ -95,7 +95,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
     let crossed = crossed_out(&normal);
 
     let mute_item =
-        CheckMenuItem::with_id(app, "mute", "Silenciar todo", true, muted, None::<&str>)?;
+        CheckMenuItem::with_id(app, "mute", "Silenciar Maestro", true, muted, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         "autostart",

@@ -135,6 +135,9 @@ pub fn run() -> Result<(), String> {
 
             let handle = app.handle();
             app.manage(tray::create(handle, &settings, muted)?);
+            // El silencio pudo cambiar (dial, tecla) mientras se creaba la
+            // bandeja, y ese aviso no la encontró: se vuelve a mandar.
+            app.state::<EngineHandle>().post(Request::EmitMaster);
             tray::apply_theme(handle, settings.theme);
 
             let window_state = app

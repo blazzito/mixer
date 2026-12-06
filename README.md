@@ -11,10 +11,11 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 ## Funciones
 
 - **Canales** con volumen, silencio y dispositivo de salida propios. Vienen tres de ejemplo (En juego, Chat, Medios); se pueden crear, renombrar, recolorear, reordenar y eliminar.
-- **Maestro**: un volumen y un silencio generales que se aplican sobre todos los canales.
+- **Maestro**: es el volumen y el silencio de Windows de la salida predeterminada. Va a la par con Windows en los dos sentidos: si lo mueves con el dial o las teclas de volumen, Mixer lo sigue. Los canales que salen por otro dispositivo no cambian con él.
+- **Micrófono**: una columna con el micrófono predeterminado de Windows (se puede cambiar desde ahí), su volumen y silencio, un medidor, "Escuchar este dispositivo" y las apps que lo están usando, que se iluminan mientras reciben voz.
 - **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
-- **Medidores de nivel** por canal (solo mientras la ventana está visible).
-- **Icono en la bandeja** con: Abrir Mixer, Silenciar todo, Iniciar con Windows, Iniciar minimizado, Configuración..., Buscar actualizaciones..., Restablecer audio de Windows... y Salir.
+- **Medidores de nivel** por canal, del Maestro y del micrófono (solo mientras la ventana está visible).
+- **Icono en la bandeja** con: Abrir Mixer, Silenciar Maestro, Iniciar con Windows, Iniciar minimizado, Configuración..., Buscar actualizaciones..., Restablecer audio de Windows... y Salir.
 - **Cerrar la ventana la oculta** en la bandeja; Mixer sigue funcionando. Para cerrarlo del todo: Salir en la bandeja.
 - **Tema oscuro y claro**.
 - **Actualizaciones firmadas**, solo cuando eliges "Buscar actualizaciones...". No hay comprobaciones automáticas.
@@ -43,12 +44,13 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 - **Sin administrador, drivers ni servicios.** No instala dispositivos de audio virtuales.
 - **No se mete en otros procesos:** no inyecta código ni lee su memoria. De cada app solo consulta la ruta de su ejecutable (con `PROCESS_QUERY_LIMITED_INFORMATION`) para mostrar su nombre e icono.
 - **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows.
-- **Interfaz no documentada:** para enviar cada app a una salida, Mixer usa `IAudioPolicyConfigFactory`, una interfaz no documentada de Windows. Es el mismo enfoque que usan otras herramientas de código abierto, como EarTrumpet. Todo su uso está aislado en [`src-tauri/src/audio/policy.rs`](src-tauri/src/audio/policy.rs).
+- **Micrófono abierto sin leer el audio.** Windows solo calcula el nivel de un micrófono mientras alguien lo tiene abierto. Por eso, mientras la ventana de Mixer está enfocada, Mixer lo abre sin pedir nunca las muestras de audio: no puede oír, grabar ni guardar nada. Windows muestra entonces el ícono de "micrófono en uso". Los micrófonos que Windows identifica como Bluetooth no se abren, porque eso pasaría los audífonos al modo llamada.
+- **Interfaz no documentada:** para enviar cada app a una salida, Mixer usa `IAudioPolicyConfigFactory`, una interfaz no documentada de Windows. Es el mismo enfoque que usan otras herramientas de código abierto, como EarTrumpet. Todo su uso está aislado en [`src-tauri/src/audio/policy.rs`](src-tauri/src/audio/policy.rs). Para cambiar el micrófono predeterminado y "Escuchar este dispositivo" usa otra, `IPolicyConfig` (la del panel de Sonido de Windows), aislada en [`src-tauri/src/audio/device_policy.rs`](src-tauri/src/audio/device_policy.rs).
 - La interfaz web de la app no tiene acceso a archivos, shell, red ni para abrir enlaces: solo a los comandos propios de Mixer ([`capabilities/default.json`](src-tauri/capabilities/default.json)).
 
 ## Cómo funciona
 
-Windows recuerda, para cada app, en qué dispositivo de salida debe sonar y con qué volumen. Mixer no procesa el audio: cuando una app está en un canal, le asigna como salida el dispositivo del canal y pone el volumen de su sesión de audio en `Maestro × canal` (0 si alguno está en silencio). Al devolver una app a "Sin asignar", vuelve al dispositivo predeterminado y al 100 %.
+Windows recuerda, para cada app, en qué dispositivo de salida debe sonar y con qué volumen. Mixer no procesa el audio: cuando una app está en un canal, le asigna como salida el dispositivo del canal y pone el volumen de su sesión de audio en el del canal (0 si está en silencio). El Maestro es el volumen de Windows de la salida predeterminada, que Windows aplica encima. Al devolver una app a "Sin asignar", vuelve al dispositivo predeterminado y al 100 %.
 
 Si algo queda raro, **Restablecer audio de Windows...** devuelve todas las apps a la salida predeterminada de Windows.
 
