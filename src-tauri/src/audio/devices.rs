@@ -3,7 +3,8 @@
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, MMDeviceEnumerator,
+    eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
@@ -12,10 +13,12 @@ use std::marker::PhantomData;
 
 use super::com::{CoTaskMemString, ComThread};
 use super::error::Context;
+use super::notify::{DeviceCallback, EventSink};
+use super::sessions::DeviceSessions;
 use super::{AudioError, AudioResult};
 
 /// Una salida de audio activa.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DeviceInfo {
     /// Id del endpoint, p. ej. `{0.0.0.00000000}.{guid}`.
     pub id: String,
@@ -41,6 +44,31 @@ impl<'com> DeviceEnumerator<'com> {
             inner,
             _com: PhantomData,
         })
+    }
+
+    /// Pide a Windows avisos de conexión, desconexión y cambio de
+    /// predeterminado. Se dan de baja al soltar el [`DeviceWatch`].
+    pub fn watch(&self, sink: EventSink) -> AudioResult<DeviceWatch<'com>> {
+        let client: IMMNotificationClient = DeviceCallback::new(sink).into();
+        // SAFETY: `inner` está vivo y Windows retiene `client` (AddRef)
+        // mientras esté registrado.
+        unsafe { self.inner.RegisterEndpointNotificationCallback(&client) }
+            .ctx("RegisterEndpointNotificationCallback")?;
+        Ok(DeviceWatch {
+            enumerator: self.inner.clone(),
+            client,
+            _com: PhantomData,
+        })
+    }
+
+    /// Un gestor de sesiones por cada salida activa. Con `sink`, cada uno avisa
+    /// cuando aparece una sesión nueva. Las salidas que fallan se saltan.
+    pub fn session_hubs(&self, sink: Option<&EventSink>) -> AudioResult<Vec<DeviceSessions<'com>>> {
+        Ok(self
+            .active_outputs()?
+            .into_iter()
+            .filter_map(|(id, device)| DeviceSessions::open(id, &device, sink).ok())
+            .collect())
     }
 
     /// Salidas activas (conectadas y habilitadas) con id y nombre.
@@ -82,6 +110,24 @@ impl<'com> DeviceEnumerator<'com> {
             out.push((device_id(&device)?, device));
         }
         Ok(out)
+    }
+}
+
+/// Registro de avisos de dispositivos; al soltarlo se da de baja.
+pub struct DeviceWatch<'com> {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+    _com: PhantomData<&'com ComThread>,
+}
+
+impl Drop for DeviceWatch<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `client` se registró en este mismo enumerador en `watch` y
+        // nunca se suelta desde un callback. Si falla, no hay nada que hacer.
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.client)
+        };
     }
 }
 

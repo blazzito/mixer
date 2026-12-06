@@ -1,0 +1,922 @@
+//! Estado persistente de Mixer: canales, maestro, asignaciones y ajustes.
+//!
+//! - Toda entrada que llega de la interfaz se valida aquí (volúmenes 0..=1,
+//!   ids de canal existentes, nombres ≤ 32 caracteres, máx. 12 canales,
+//!   colores `#rrggbb`, íconos de una lista cerrada).
+//! - [`ConfigStore`] guarda de forma atómica (`.tmp` + sync + rename) y
+//!   conserva `config.json.bak` con la última copia buena.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_VERSION: u32 = 1;
+pub const MAX_CHANNELS: usize = 12;
+pub const MAX_CHANNEL_NAME: usize = 32;
+const MAX_EXE_NAME: usize = 260;
+const MAX_ID_LEN: usize = 32;
+const MAX_DEVICE_ID_LEN: usize = 128;
+
+/// Íconos que puede tener un canal (la interfaz dibuja cada uno).
+pub const ICONS: [&str; 12] = [
+    "gamepad",
+    "chat",
+    "play",
+    "music",
+    "browser",
+    "video",
+    "mic",
+    "headphones",
+    "speaker",
+    "star",
+    "bolt",
+    "globe",
+];
+
+// ---------------------------------------------------------------------------
+// Modelo
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub version: u32,
+    pub master: Master,
+    pub channels: Vec<Channel>,
+    /// exe en minúsculas -> id de canal.
+    pub assignments: BTreeMap<String, String>,
+    /// Apps liberadas mientras estaban cerradas: Windows recuerda su salida y
+    /// su volumen por ejecutable, así que se devuelven al predeterminado y al
+    /// 100 % la próxima vez que suenen.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_release: BTreeSet<String>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Master {
+    pub volume: f32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    /// `None` = predeterminado de Windows.
+    pub device_id: Option<String>,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub start_with_windows: bool,
+    pub start_minimized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            start_with_windows: true,
+            start_minimized: true,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let channel = |id: &str, name: &str, icon: &str, color: &str, volume: f32| Channel {
+            id: id.into(),
+            name: name.into(),
+            icon: icon.into(),
+            color: color.into(),
+            device_id: None,
+            volume,
+            muted: false,
+        };
+        Self {
+            version: CONFIG_VERSION,
+            master: Master {
+                volume: 1.0,
+                muted: false,
+            },
+            channels: vec![
+                channel("game", "En juego", "gamepad", "#2dd4a8", 0.5),
+                channel("chat", "Chat", "chat", "#3aa8f5", 0.7),
+                channel("media", "Medios", "play", "#f0478f", 1.0),
+            ],
+            assignments: BTreeMap::new(),
+            pending_release: BTreeSet::new(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+/// Cambios parciales de un canal (lo que manda el editor de canal).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPatch {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+}
+
+/// Volumen que recibe cada app del canal: maestro × canal, o 0 si cualquiera
+/// de los dos está en silencio.
+pub fn effective_volume(master: &Master, channel: &Channel) -> f32 {
+    if master.muted || channel.muted {
+        0.0
+    } else {
+        (master.volume * channel.volume).clamp(0.0, 1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errores y validación
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    InvalidVolume,
+    UnknownChannel(String),
+    InvalidName,
+    InvalidColor,
+    InvalidIcon,
+    TooManyChannels,
+    InvalidExe,
+    UnknownApp(String),
+    UnknownDevice(String),
+    InvalidOrder,
+    /// El archivo cargado no cumple las reglas (solo al leer de disco).
+    InvalidFile(String),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidVolume => write!(f, "El volumen debe estar entre 0 y 1."),
+            Self::UnknownChannel(id) => write!(f, "No existe el canal {:?}.", short(id)),
+            Self::InvalidName => write!(
+                f,
+                "El nombre del canal debe tener entre 1 y {MAX_CHANNEL_NAME} caracteres."
+            ),
+            Self::InvalidColor => write!(f, "El color debe tener el formato #rrggbb."),
+            Self::InvalidIcon => write!(f, "Ícono no válido."),
+            Self::TooManyChannels => write!(f, "Como máximo puede haber {MAX_CHANNELS} canales."),
+            Self::InvalidExe => write!(f, "Nombre de ejecutable no válido."),
+            Self::UnknownApp(exe) => {
+                write!(
+                    f,
+                    "No hay ninguna app {:?} sonando ni asignada.",
+                    short(exe)
+                )
+            }
+            Self::UnknownDevice(id) => {
+                write!(f, "El dispositivo {:?} no está conectado.", short(id))
+            }
+            Self::InvalidOrder => write!(
+                f,
+                "El nuevo orden no contiene exactamente los canales actuales."
+            ),
+            Self::InvalidFile(why) => write!(f, "Configuración no válida: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Recorta textos que vienen de fuera antes de devolverlos en un error.
+fn short(text: &str) -> String {
+    const MAX: usize = 64;
+    if text.chars().count() <= MAX {
+        text.to_owned()
+    } else {
+        text.chars().take(MAX).chain(std::iter::once('…')).collect()
+    }
+}
+
+pub fn check_volume(volume: f32) -> Result<f32, ConfigError> {
+    if volume.is_finite() && (0.0..=1.0).contains(&volume) {
+        Ok(volume)
+    } else {
+        Err(ConfigError::InvalidVolume)
+    }
+}
+
+pub fn check_name(name: &str) -> Result<String, ConfigError> {
+    let name = name.trim();
+    let len = name.chars().count();
+    if len == 0 || len > MAX_CHANNEL_NAME || name.chars().any(char::is_control) {
+        return Err(ConfigError::InvalidName);
+    }
+    Ok(name.to_owned())
+}
+
+/// Acepta `#rrggbb` y lo devuelve en minúsculas.
+pub fn check_color(color: &str) -> Result<String, ConfigError> {
+    let hex = color.strip_prefix('#').ok_or(ConfigError::InvalidColor)?;
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(color.to_ascii_lowercase())
+    } else {
+        Err(ConfigError::InvalidColor)
+    }
+}
+
+pub fn check_icon(icon: &str) -> Result<String, ConfigError> {
+    if ICONS.contains(&icon) {
+        Ok(icon.to_owned())
+    } else {
+        Err(ConfigError::InvalidIcon)
+    }
+}
+
+/// Nombre de ejecutable normalizado (minúsculas, sin rutas ni caracteres raros).
+pub fn normalize_exe(exe: &str) -> Result<String, ConfigError> {
+    let exe = exe.trim().to_lowercase();
+    let len = exe.chars().count();
+    let bad = |c: char| {
+        c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    };
+    if len == 0 || len > MAX_EXE_NAME || exe.chars().any(bad) || exe == "." || exe == ".." {
+        return Err(ConfigError::InvalidExe);
+    }
+    Ok(exe)
+}
+
+fn check_channel_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Formato de id de endpoint de Windows: `{0.0.0.00000000}.{guid}`.
+pub fn is_plausible_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_DEVICE_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, '{' | '}' | '.' | '-'))
+}
+
+// ---------------------------------------------------------------------------
+// Operaciones (todas validan antes de tocar nada)
+// ---------------------------------------------------------------------------
+
+impl Config {
+    pub fn channel(&self, id: &str) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    fn channel_mut(&mut self, id: &str) -> Result<&mut Channel, ConfigError> {
+        self.channels
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ConfigError::UnknownChannel(id.to_owned()))
+    }
+
+    /// Volumen efectivo de las apps del canal `id`.
+    pub fn effective_volume(&self, id: &str) -> Option<f32> {
+        self.channel(id).map(|c| effective_volume(&self.master, c))
+    }
+
+    /// Apps asignadas al canal `id`.
+    pub fn apps_in(&self, id: &str) -> Vec<String> {
+        self.assignments
+            .iter()
+            .filter(|(_, ch)| ch.as_str() == id)
+            .map(|(exe, _)| exe.clone())
+            .collect()
+    }
+
+    pub fn set_master(&mut self, volume: f32, muted: bool) -> Result<(), ConfigError> {
+        self.master.volume = check_volume(volume)?;
+        self.master.muted = muted;
+        Ok(())
+    }
+
+    pub fn set_channel_volume(&mut self, id: &str, volume: f32) -> Result<(), ConfigError> {
+        let volume = check_volume(volume)?;
+        self.channel_mut(id)?.volume = volume;
+        Ok(())
+    }
+
+    pub fn set_channel_mute(&mut self, id: &str, muted: bool) -> Result<(), ConfigError> {
+        self.channel_mut(id)?.muted = muted;
+        Ok(())
+    }
+
+    /// Fija la salida del canal. Que el dispositivo exista lo comprueba el
+    /// motor (conoce la lista actual); aquí solo se valida el formato.
+    pub fn set_channel_device(
+        &mut self,
+        id: &str,
+        device_id: Option<String>,
+    ) -> Result<(), ConfigError> {
+        if let Some(d) = &device_id
+            && !is_plausible_device_id(d)
+        {
+            return Err(ConfigError::UnknownDevice(d.clone()));
+        }
+        self.channel_mut(id)?.device_id = device_id;
+        Ok(())
+    }
+
+    /// Asigna `exe` al canal o lo libera (`None`). Devuelve el canal anterior.
+    pub fn assign(
+        &mut self,
+        exe: &str,
+        channel: Option<&str>,
+    ) -> Result<Option<String>, ConfigError> {
+        let exe = normalize_exe(exe)?;
+        match channel {
+            Some(id) => {
+                if self.channel(id).is_none() {
+                    return Err(ConfigError::UnknownChannel(id.to_owned()));
+                }
+                self.pending_release.remove(&exe);
+                Ok(self.assignments.insert(exe, id.to_owned()))
+            }
+            None => Ok(self.assignments.remove(&exe)),
+        }
+    }
+
+    pub fn create_channel(
+        &mut self,
+        name: &str,
+        icon: &str,
+        color: &str,
+    ) -> Result<Channel, ConfigError> {
+        if self.channels.len() >= MAX_CHANNELS {
+            return Err(ConfigError::TooManyChannels);
+        }
+        let channel = Channel {
+            id: self.next_channel_id(),
+            name: check_name(name)?,
+            icon: check_icon(icon)?,
+            color: check_color(color)?,
+            device_id: None,
+            volume: 1.0,
+            muted: false,
+        };
+        self.channels.push(channel.clone());
+        Ok(channel)
+    }
+
+    fn next_channel_id(&self) -> String {
+        (1..)
+            .map(|n| format!("ch{n}"))
+            .find(|id| self.channel(id).is_none())
+            .unwrap_or_default()
+    }
+
+    pub fn update_channel(&mut self, id: &str, patch: ChannelPatch) -> Result<(), ConfigError> {
+        // Validar todo antes de cambiar nada.
+        let name = patch.name.as_deref().map(check_name).transpose()?;
+        let icon = patch.icon.as_deref().map(check_icon).transpose()?;
+        let color = patch.color.as_deref().map(check_color).transpose()?;
+        let channel = self.channel_mut(id)?;
+        if let Some(name) = name {
+            channel.name = name;
+        }
+        if let Some(icon) = icon {
+            channel.icon = icon;
+        }
+        if let Some(color) = color {
+            channel.color = color;
+        }
+        Ok(())
+    }
+
+    /// Borra el canal; devuelve las apps que quedaron sin asignar.
+    pub fn delete_channel(&mut self, id: &str) -> Result<Vec<String>, ConfigError> {
+        let index = self
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| ConfigError::UnknownChannel(id.to_owned()))?;
+        self.channels.remove(index);
+        let freed = self.apps_in(id);
+        self.assignments.retain(|_, ch| ch != id);
+        Ok(freed)
+    }
+
+    /// `ids` debe ser una permutación de los ids actuales.
+    pub fn reorder_channels(&mut self, ids: &[String]) -> Result<(), ConfigError> {
+        if ids.len() != self.channels.len() {
+            return Err(ConfigError::InvalidOrder);
+        }
+        let mut reordered = Vec::with_capacity(ids.len());
+        for id in ids {
+            let index = self
+                .channels
+                .iter()
+                .position(|c| &c.id == id)
+                .ok_or(ConfigError::InvalidOrder)?;
+            if reordered.iter().any(|c: &Channel| &c.id == id) {
+                return Err(ConfigError::InvalidOrder);
+            }
+            reordered.push(self.channels[index].clone());
+        }
+        self.channels = reordered;
+        Ok(())
+    }
+
+    /// Comprueba un archivo leído de disco. Si algo no cuadra, se descarta
+    /// entero (se usa la copia de seguridad o los valores por defecto).
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |why: &str| ConfigError::InvalidFile(why.to_owned());
+        if self.version != CONFIG_VERSION {
+            return Err(invalid("versión desconocida"));
+        }
+        check_volume(self.master.volume)?;
+        if self.channels.len() > MAX_CHANNELS {
+            return Err(ConfigError::TooManyChannels);
+        }
+        for (i, c) in self.channels.iter().enumerate() {
+            if !check_channel_id(&c.id) {
+                return Err(invalid("id de canal no válido"));
+            }
+            if self.channels[..i].iter().any(|o| o.id == c.id) {
+                return Err(invalid("id de canal repetido"));
+            }
+            check_name(&c.name)?;
+            check_icon(&c.icon)?;
+            check_color(&c.color)?;
+            check_volume(c.volume)?;
+            if let Some(d) = &c.device_id
+                && !is_plausible_device_id(d)
+            {
+                return Err(invalid("id de dispositivo no válido"));
+            }
+        }
+        for exe in &self.pending_release {
+            if normalize_exe(exe)? != *exe {
+                return Err(invalid("pendiente con exe no normalizado"));
+            }
+        }
+        for (exe, ch) in &self.assignments {
+            if normalize_exe(exe)? != *exe {
+                return Err(invalid("asignación con exe no normalizado"));
+            }
+            if self.channel(ch).is_none() {
+                return Err(invalid("asignación a un canal que no existe"));
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guardado y carga
+// ---------------------------------------------------------------------------
+
+/// Resultado de cargar la configuración: nunca falla; como mucho trae un aviso.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub warning: Option<String>,
+}
+
+/// Lee y escribe `config.json` en una carpeta (normalmente `%APPDATA%\Mixer`).
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    dir: PathBuf,
+}
+
+enum ReadError {
+    Missing,
+    Invalid,
+}
+
+impl ConfigStore {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// `%APPDATA%\Mixer`, o `None` si la variable no existe.
+    pub fn default_dir() -> Option<PathBuf> {
+        std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Mixer"))
+    }
+
+    fn main_path(&self) -> PathBuf {
+        self.dir.join("config.json")
+    }
+
+    fn bak_path(&self) -> PathBuf {
+        self.dir.join("config.json.bak")
+    }
+
+    fn tmp_path(&self) -> PathBuf {
+        self.dir.join("config.json.tmp")
+    }
+
+    /// Carga `config.json`; si falta o está dañado, prueba `config.json.bak`;
+    /// si tampoco sirve, usa los valores por defecto. Nunca falla.
+    pub fn load(&self) -> Loaded {
+        let (config, warning) = match read_valid(&self.main_path()) {
+            Ok(config) => (config, None),
+            Err(ReadError::Missing) => match read_valid(&self.bak_path()) {
+                Ok(config) => (
+                    config,
+                    Some("No se encontró config.json; se recuperó la copia de seguridad.".into()),
+                ),
+                // Primera vez: sin aviso.
+                Err(ReadError::Missing) => (Config::default(), None),
+                Err(ReadError::Invalid) => (
+                    Config::default(),
+                    Some("No había config.json y la copia de seguridad estaba dañada; se usaron los valores por defecto.".into()),
+                ),
+            },
+            Err(ReadError::Invalid) => match read_valid(&self.bak_path()) {
+                Ok(config) => (
+                    config,
+                    Some("config.json estaba dañado; se recuperó la última copia buena.".into()),
+                ),
+                Err(_) => (
+                    Config::default(),
+                    Some(
+                        "config.json estaba dañado y no había copia válida; se usaron los valores por defecto."
+                            .into(),
+                    ),
+                ),
+            },
+        };
+        Loaded { config, warning }
+    }
+
+    /// Guardado atómico: escribe `config.json.tmp`, lo sincroniza a disco,
+    /// copia el `config.json` actual (si es válido) a `config.json.bak` y
+    /// renombra el `.tmp` sobre `config.json`. Si se va la luz en cualquier
+    /// punto queda o el archivo anterior entero o el nuevo entero.
+    pub fn save(&self, config: &Config) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let data = serde_json::to_vec_pretty(config).map_err(io::Error::other)?;
+
+        let tmp = self.tmp_path();
+        {
+            let mut file = File::create(&tmp)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+        }
+
+        let main = self.main_path();
+        if read_valid(&main).is_ok() {
+            let bak = self.bak_path();
+            fs::copy(&main, &bak)?;
+            OpenOptions::new().write(true).open(&bak)?.sync_all()?;
+        }
+
+        // En Windows, rename reemplaza el destino en una sola operación.
+        fs::rename(&tmp, &main)
+    }
+}
+
+fn read_valid(path: &Path) -> Result<Config, ReadError> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ReadError::Missing),
+        Err(_) => return Err(ReadError::Invalid),
+    };
+    let config: Config = serde_json::from_slice(&data).map_err(|_| ReadError::Invalid)?;
+    config.validate().map_err(|_| ReadError::Invalid)?;
+    Ok(config)
+}
+
+// ---------------------------------------------------------------------------
+// Pruebas
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- volumen efectivo ---
+
+    #[test]
+    fn volumen_efectivo_es_maestro_por_canal() {
+        let mut c = Config::default();
+        c.master.volume = 0.5;
+        assert_eq!(c.effective_volume("media"), Some(0.5)); // 0.5 × 1.0
+        assert_eq!(c.effective_volume("game"), Some(0.25)); // 0.5 × 0.5
+        assert_eq!(c.effective_volume("nada"), None);
+    }
+
+    #[test]
+    fn silencio_da_cero() {
+        let mut c = Config::default();
+        c.set_channel_mute("chat", true).unwrap();
+        assert_eq!(c.effective_volume("chat"), Some(0.0));
+        assert_eq!(c.effective_volume("media"), Some(1.0));
+        c.set_master(1.0, true).unwrap();
+        assert_eq!(c.effective_volume("media"), Some(0.0));
+    }
+
+    // --- validación de comandos ---
+
+    #[test]
+    fn rechaza_volumenes_fuera_de_rango() {
+        let mut c = Config::default();
+        for v in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                c.set_channel_volume("game", v),
+                Err(ConfigError::InvalidVolume)
+            );
+            assert_eq!(c.set_master(v, false), Err(ConfigError::InvalidVolume));
+        }
+        assert!(c.set_channel_volume("game", 0.0).is_ok());
+        assert!(c.set_channel_volume("game", 1.0).is_ok());
+    }
+
+    #[test]
+    fn rechaza_canales_desconocidos() {
+        let mut c = Config::default();
+        assert!(matches!(
+            c.set_channel_volume("x", 0.5),
+            Err(ConfigError::UnknownChannel(_))
+        ));
+        assert!(matches!(
+            c.assign("spotify.exe", Some("x")),
+            Err(ConfigError::UnknownChannel(_))
+        ));
+        assert!(matches!(
+            c.delete_channel("x"),
+            Err(ConfigError::UnknownChannel(_))
+        ));
+    }
+
+    #[test]
+    fn asigna_por_exe_en_minusculas() {
+        let mut c = Config::default();
+        c.assign("Spotify.EXE", Some("media")).unwrap();
+        assert_eq!(
+            c.assignments.get("spotify.exe").map(String::as_str),
+            Some("media")
+        );
+        assert_eq!(
+            c.assign("spotify.exe", None).unwrap().as_deref(),
+            Some("media")
+        );
+        assert!(c.assignments.is_empty());
+        for bad in ["", "  ", r"C:\x\a.exe", "a/b.exe", "a\u{0}.exe", ".."] {
+            assert_eq!(
+                c.assign(bad, Some("media")),
+                Err(ConfigError::InvalidExe),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn valida_nombre_color_e_icono() {
+        let mut c = Config::default();
+        assert_eq!(
+            c.create_channel("", "chat", "#112233"),
+            Err(ConfigError::InvalidName)
+        );
+        assert_eq!(
+            c.create_channel(&"x".repeat(33), "chat", "#112233"),
+            Err(ConfigError::InvalidName)
+        );
+        assert!(c.create_channel(&"ñ".repeat(32), "chat", "#112233").is_ok());
+        assert_eq!(
+            c.create_channel("A", "chat", "112233"),
+            Err(ConfigError::InvalidColor)
+        );
+        assert_eq!(
+            c.create_channel("A", "chat", "#12345g"),
+            Err(ConfigError::InvalidColor)
+        );
+        assert_eq!(
+            c.create_channel("A", "cohete", "#123456"),
+            Err(ConfigError::InvalidIcon)
+        );
+        let ch = c.create_channel("  Música ", "music", "#ABCDEF").unwrap();
+        assert_eq!((ch.name.as_str(), ch.color.as_str()), ("Música", "#abcdef"));
+    }
+
+    #[test]
+    fn maximo_doce_canales() {
+        let mut c = Config::default();
+        while c.channels.len() < MAX_CHANNELS {
+            c.create_channel("Extra", "star", "#ffffff").unwrap();
+        }
+        assert_eq!(
+            c.create_channel("Uno más", "star", "#ffffff"),
+            Err(ConfigError::TooManyChannels)
+        );
+        let ids: Vec<_> = c.channels.iter().map(|ch| ch.id.clone()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "ids únicos");
+    }
+
+    #[test]
+    fn update_no_cambia_nada_si_algo_es_invalido() {
+        let mut c = Config::default();
+        let before = c.clone();
+        let patch = ChannelPatch {
+            name: Some("Nuevo".into()),
+            color: Some("rojo".into()),
+            icon: None,
+        };
+        assert_eq!(
+            c.update_channel("chat", patch),
+            Err(ConfigError::InvalidColor)
+        );
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn borrar_canal_libera_sus_apps() {
+        let mut c = Config::default();
+        c.assign("spotify.exe", Some("media")).unwrap();
+        c.assign("discord.exe", Some("chat")).unwrap();
+        assert_eq!(
+            c.delete_channel("media").unwrap(),
+            vec!["spotify.exe".to_string()]
+        );
+        assert!(!c.assignments.contains_key("spotify.exe"));
+        assert!(c.assignments.contains_key("discord.exe"));
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn reordenar_exige_permutacion() {
+        let mut c = Config::default();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            c.reorder_channels(&ids(&["media", "game"])),
+            Err(ConfigError::InvalidOrder)
+        );
+        assert_eq!(
+            c.reorder_channels(&ids(&["media", "media", "game"])),
+            Err(ConfigError::InvalidOrder)
+        );
+        assert_eq!(
+            c.reorder_channels(&ids(&["media", "x", "game"])),
+            Err(ConfigError::InvalidOrder)
+        );
+        c.reorder_channels(&ids(&["media", "chat", "game"]))
+            .unwrap();
+        assert_eq!(c.channels[0].id, "media");
+    }
+
+    #[test]
+    fn device_id_con_formato_de_windows() {
+        let mut c = Config::default();
+        let ok = "{0.0.0.00000000}.{85f0115a-2036-4957-885e-5bfd09e4c829}".to_string();
+        assert!(c.set_channel_device("media", Some(ok)).is_ok());
+        assert!(c.set_channel_device("media", None).is_ok());
+        assert!(
+            c.set_channel_device("media", Some(r"..\..\x".into()))
+                .is_err()
+        );
+    }
+
+    // --- carga y guardado ---
+
+    fn temp_store(name: &str) -> ConfigStore {
+        let dir = std::env::temp_dir().join(format!("mixer-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        ConfigStore::new(dir)
+    }
+
+    #[test]
+    fn primera_vez_usa_valores_por_defecto_sin_aviso() {
+        let store = temp_store("vacio");
+        let loaded = store.load();
+        assert_eq!(loaded.config, Config::default());
+        assert!(loaded.warning.is_none());
+    }
+
+    #[test]
+    fn guardado_atomico_y_copia_de_seguridad() {
+        let store = temp_store("guardar");
+        let mut c = Config::default();
+        store.save(&c).unwrap();
+        assert!(!store.tmp_path().exists(), "el .tmp se renombra");
+        assert!(
+            !store.bak_path().exists(),
+            "no hay copia anterior la primera vez"
+        );
+
+        c.assign("spotify.exe", Some("media")).unwrap();
+        store.save(&c).unwrap();
+        assert_eq!(store.load().config, c);
+        // La copia de seguridad es la versión anterior, válida.
+        assert_eq!(read_valid(&store.bak_path()).ok(), Some(Config::default()));
+    }
+
+    #[test]
+    fn config_danado_usa_el_bak() {
+        let store = temp_store("danado");
+        let mut c = Config::default();
+        c.assign("spotify.exe", Some("media")).unwrap();
+        store.save(&c).unwrap();
+        store.save(&c).unwrap(); // ahora .bak = c
+        fs::write(store.main_path(), b"{\"version\": 1, \"mast").unwrap(); // corte a mitad
+        let loaded = store.load();
+        assert_eq!(loaded.config, c);
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn config_y_bak_danados_usan_valores_por_defecto() {
+        let store = temp_store("todo-danado");
+        fs::write(store.main_path(), b"no es json").unwrap();
+        fs::write(store.bak_path(), b"{}").unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.config, Config::default());
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn config_con_valores_ilegales_se_descarta() {
+        let store = temp_store("ilegal");
+        let mut c = Config::default();
+        c.channels[0].volume = 7.0;
+        fs::write(store.main_path(), serde_json::to_vec(&c).unwrap()).unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.config, Config::default());
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn no_respalda_un_config_danado() {
+        let store = temp_store("no-respaldar");
+        let good = Config::default();
+        store.save(&good).unwrap();
+        store.save(&good).unwrap(); // .bak bueno
+        fs::write(store.main_path(), b"basura").unwrap();
+        store.save(&good).unwrap(); // no debe copiar "basura" al .bak
+        assert_eq!(read_valid(&store.bak_path()).ok(), Some(good));
+    }
+
+    #[test]
+    fn tmp_a_medias_no_afecta() {
+        let store = temp_store("tmp");
+        let c = Config::default();
+        store.save(&c).unwrap();
+        fs::write(store.tmp_path(), b"{\"vers").unwrap(); // apagón antes del rename
+        let loaded = store.load();
+        assert_eq!(loaded.config, c);
+        assert!(loaded.warning.is_none());
+    }
+    #[test]
+    fn sin_config_y_bak_danado_avisa() {
+        let store = temp_store("solo-bak-danado");
+        fs::write(store.bak_path(), b"basura").unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.config, Config::default());
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn sin_config_usa_el_bak() {
+        let store = temp_store("solo-bak");
+        let mut c = Config::default();
+        c.assign("spotify.exe", Some("media")).unwrap();
+        fs::write(store.bak_path(), serde_json::to_vec(&c).unwrap()).unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.config, c);
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn config_sin_pending_release_se_lee() {
+        // Archivos escritos antes de añadir el campo siguen siendo válidos.
+        let json = r##"{"version":1,"master":{"volume":1.0,"muted":false},"channels":[],"assignments":{}}"##;
+        let c: Config = serde_json::from_str(json).unwrap();
+        assert!(c.pending_release.is_empty());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn asignar_quita_de_pendientes() {
+        let mut c = Config::default();
+        c.pending_release.insert("spotify.exe".into());
+        c.assign("spotify.exe", Some("media")).unwrap();
+        assert!(c.pending_release.is_empty());
+    }
+
+    #[test]
+    fn errores_recortan_textos_largos() {
+        let e = ConfigError::UnknownChannel("x".repeat(10_000)).to_string();
+        assert!(e.chars().count() < 100);
+    }
+}

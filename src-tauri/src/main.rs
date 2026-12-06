@@ -4,10 +4,8 @@
 #![deny(unsafe_code)]
 
 fn main() {
-    let result = tauri::Builder::default().run(tauri::generate_context!());
-
-    if let Err(err) = result {
-        // Fase 0: aún no hay registro en archivo (llega con el panic hook).
+    if let Err(err) = mixer_lib::run() {
+        mixer_lib::logs::error(&format!("Mixer no pudo arrancar: {err}"));
         eprintln!("Mixer no pudo arrancar: {err}");
         std::process::exit(1);
     }

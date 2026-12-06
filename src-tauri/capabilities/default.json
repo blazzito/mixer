@@ -1,7 +1,20 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permisos de la ventana principal. Solo lo que se usa: se amplía fase a fase con los comandos propios y los plugins aprobados.",
+  "description": "Permisos de la ventana principal: solo los comandos propios de Mixer y escuchar sus eventos. Sin fs, shell, http ni opener.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-state",
+    "allow-set-master",
+    "allow-set-channel-volume",
+    "allow-set-channel-mute",
+    "allow-set-channel-device",
+    "allow-assign-app",
+    "allow-create-channel",
+    "allow-update-channel",
+    "allow-delete-channel",
+    "allow-reorder-channels"
+  ]
 }

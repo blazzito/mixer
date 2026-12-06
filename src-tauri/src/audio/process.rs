@@ -2,9 +2,10 @@
 //! con permisos mínimos (PROCESS_QUERY_LIMITED_INFORMATION): no lee memoria
 //! ni se mete en el proceso.
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::core::PWSTR;
 
@@ -19,9 +20,13 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// Nombre del ejecutable en minúsculas (p. ej. `spotify.exe`), o `None` si el
-/// proceso ya terminó o Windows no deja consultarlo (procesos protegidos).
-pub(crate) fn exe_name(pid: u32) -> Option<String> {
+/// Nombre del ejecutable en minúsculas (p. ej. `spotify.exe`) de un proceso
+/// que **sigue vivo**. `None` si ya terminó (aunque Windows conserve aún su
+/// objeto de proceso) o si no deja consultarlo (procesos protegidos).
+///
+/// Comprobar que siga vivo evita tratar sesiones de apps cerradas como si
+/// estuvieran abiertas y, si Windows reutiliza el PID, confundir procesos.
+pub fn exe_name(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -29,6 +34,15 @@ pub(crate) fn exe_name(pid: u32) -> Option<String> {
     // handle; el handle resultante se cierra con `OwnedHandle`.
     let handle =
         OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+
+    let mut exit_code = 0u32;
+    // SAFETY: `handle` es un handle de proceso válido con
+    // PROCESS_QUERY_LIMITED_INFORMATION (suficiente para esta llamada) y
+    // `exit_code` es un u32 escribible.
+    unsafe { GetExitCodeProcess(handle.0, &mut exit_code) }.ok()?;
+    if exit_code != STILL_ACTIVE.0 as u32 {
+        return None;
+    }
 
     // 1024 cubre casi todo; si la ruta es más larga, se reintenta con el máximo
     // de Windows (32 767 caracteres).

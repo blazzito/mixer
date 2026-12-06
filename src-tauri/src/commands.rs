@@ -1,0 +1,124 @@
+//! Comandos que la interfaz puede invocar. Solo traducen argumentos a una
+//! [`Request`] del motor: toda la validación ocurre en Rust (state.rs/engine.rs).
+//!
+//! Esperar al motor bloquea, así que cada comando lo hace dentro de
+//! `spawn_blocking`: ni la ventana ni los hilos del runtime async se detienen.
+
+use tauri::State;
+
+use crate::engine::{EngineHandle, Reply, Request};
+use crate::state::ChannelPatch;
+
+/// Lista de comandos para el manifiesto de permisos (build.rs la repite).
+pub const NAMES: &[&str] = &[
+    "get_state",
+    "set_master",
+    "set_channel_volume",
+    "set_channel_mute",
+    "set_channel_device",
+    "assign_app",
+    "create_channel",
+    "update_channel",
+    "delete_channel",
+    "reorder_channels",
+];
+
+async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
+    let requester = engine.requester();
+    tauri::async_runtime::spawn_blocking(move || requester.request(request))
+        .await
+        .map_err(|_| "El motor de audio no respondió.".to_string())?
+}
+
+#[tauri::command]
+pub async fn get_state(engine: State<'_, EngineHandle>) -> Reply {
+    call(engine, Request::GetState).await
+}
+
+#[tauri::command]
+pub async fn set_master(engine: State<'_, EngineHandle>, volume: f32, muted: bool) -> Reply {
+    call(engine, Request::SetMaster { volume, muted }).await
+}
+
+#[tauri::command]
+pub async fn set_channel_volume(engine: State<'_, EngineHandle>, id: String, volume: f32) -> Reply {
+    call(engine, Request::SetChannelVolume { id, volume }).await
+}
+
+#[tauri::command]
+pub async fn set_channel_mute(engine: State<'_, EngineHandle>, id: String, muted: bool) -> Reply {
+    call(engine, Request::SetChannelMute { id, muted }).await
+}
+
+#[tauri::command]
+pub async fn set_channel_device(
+    engine: State<'_, EngineHandle>,
+    id: String,
+    device_id: Option<String>,
+) -> Reply {
+    call(engine, Request::SetChannelDevice { id, device_id }).await
+}
+
+#[tauri::command]
+pub async fn assign_app(
+    engine: State<'_, EngineHandle>,
+    exe: String,
+    channel_id: Option<String>,
+) -> Reply {
+    call(engine, Request::AssignApp { exe, channel_id }).await
+}
+
+#[tauri::command]
+pub async fn create_channel(
+    engine: State<'_, EngineHandle>,
+    name: String,
+    icon: String,
+    color: String,
+) -> Reply {
+    call(engine, Request::CreateChannel { name, icon, color }).await
+}
+
+#[tauri::command]
+pub async fn update_channel(
+    engine: State<'_, EngineHandle>,
+    id: String,
+    patch: ChannelPatch,
+) -> Reply {
+    call(engine, Request::UpdateChannel { id, patch }).await
+}
+
+#[tauri::command]
+pub async fn delete_channel(engine: State<'_, EngineHandle>, id: String) -> Reply {
+    call(engine, Request::DeleteChannel { id }).await
+}
+
+#[tauri::command]
+pub async fn reorder_channels(engine: State<'_, EngineHandle>, ids: Vec<String>) -> Reply {
+    call(engine, Request::ReorderChannels { ids }).await
+}
+
+#[cfg(test)]
+mod tests {
+    /// build.rs, capabilities/default.json y `NAMES` deben listar los mismos comandos.
+    #[test]
+    fn manifiesto_y_permisos_coinciden() {
+        let build = include_str!("../build.rs");
+        let capabilities = include_str!("../capabilities/default.json");
+        for name in super::NAMES {
+            assert!(
+                build.contains(&format!("\"{name}\"")),
+                "{name} falta en build.rs"
+            );
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capabilities.contains(&permission),
+                "{permission} falta en capabilities"
+            );
+        }
+        assert_eq!(
+            build.matches("\",").count(),
+            super::NAMES.len(),
+            "build.rs tiene comandos de más"
+        );
+    }
+}

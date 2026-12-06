@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-assign-app"
+description = "Enables the assign_app command without any pre-configured scope."
+commands.allow = ["assign_app"]
+
+[[permission]]
+identifier = "deny-assign-app"
+description = "Denies the assign_app command without any pre-configured scope."
+commands.deny = ["assign_app"]

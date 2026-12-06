@@ -9,8 +9,9 @@
 mod com;
 pub mod devices;
 mod error;
+pub mod notify;
 pub mod policy;
-mod process;
+pub mod process;
 pub mod sessions;
 
 pub use com::ComThread;
