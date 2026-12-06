@@ -1,5 +1,7 @@
 // Evita que se abra una consola junto a la ventana en compilaciones release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Todo el unsafe vive en mixer_lib::audio.
+#![deny(unsafe_code)]
 
 fn main() {
     let result = tauri::Builder::default().run(tauri::generate_context!());
