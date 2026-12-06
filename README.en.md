@@ -41,7 +41,7 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 - **No telemetry** and no accounts.
 - **No network**, except when you choose "Check for updates...": it then reads `latest.json` from the latest GitHub release and, if you accept the update, downloads the installer. The updater verifies the installer's signature against the public key built into the app before running it.
 - **What it writes on your computer:**
-  - `%APPDATA%\Mixer\` (`config.json`, its backup `config.json.bak`, and logs in `logs\`, at most 5 files of 1 MB).
+  - `%APPDATA%\Mixer\` (`config.json`, its backup `config.json.bak`, and logs in `logs\`, at most 5 files of 1 MB). A file that cannot be read is set aside as `<name>.dañado` instead of being deleted. The development build uses `%APPDATA%\Mixer-dev\`.
   - The `Mixer` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Start with Windows). Turning the option off also deletes its entry in `...\Explorer\StartupApproved\Run`. The uninstaller removes both.
   - It never writes to `HKLM`.
 - **No administrator rights, drivers or services.** It does not install virtual audio devices.

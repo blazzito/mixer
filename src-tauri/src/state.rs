@@ -645,9 +645,16 @@ impl ConfigStore {
         Self { dir }
     }
 
-    /// `%APPDATA%\Mixer`, o `None` si la variable no existe.
+    /// `%APPDATA%\Mixer`, o `None` si la variable no existe. La versión de
+    /// desarrollo usa `%APPDATA%\Mixer-dev`: así nunca escribe la config de
+    /// la versión instalada (que puede ser más vieja y no entenderla).
     pub fn default_dir() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("Mixer"))
+        let name = if cfg!(debug_assertions) {
+            "Mixer-dev"
+        } else {
+            "Mixer"
+        };
+        std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(name))
     }
 
     fn main_path(&self) -> PathBuf {
@@ -660,6 +667,35 @@ impl ConfigStore {
 
     fn tmp_path(&self) -> PathBuf {
         self.dir.join("config.json.tmp")
+    }
+
+    /// Dónde se aparta un archivo que no se pudo leer.
+    fn damaged_path(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.dañado"))
+    }
+
+    /// Copia `name` (ilegible) a `<name>.dañado` antes de que un guardado lo
+    /// pise, para poder recuperarlo a mano. Reemplaza una copia anterior.
+    fn set_aside(&self, name: &str) -> bool {
+        fs::copy(self.dir.join(name), self.damaged_path(name)).is_ok()
+    }
+
+    /// Aviso de que se usaron los valores por defecto, con lo que se apartó.
+    fn defaults_warning(&self, problem: &str, names: &[&str]) -> String {
+        let kept: Vec<String> = names
+            .iter()
+            .filter(|name| self.set_aside(name))
+            .map(|name| format!("{name}.dañado"))
+            .collect();
+        if kept.is_empty() {
+            format!("{problem}; se usaron los valores por defecto.")
+        } else {
+            format!(
+                "{problem}; se usaron los valores por defecto. El archivo anterior se guardó como {} en {}.",
+                kept.join(" y "),
+                self.dir.display()
+            )
+        }
     }
 
     /// Carga `config.json`; si falta o está dañado, prueba `config.json.bak`;
@@ -676,20 +712,35 @@ impl ConfigStore {
                 Err(ReadError::Missing) => (Config::default(), None),
                 Err(ReadError::Invalid) => (
                     Config::default(),
-                    Some("No había config.json y la copia de seguridad estaba dañada; se usaron los valores por defecto.".into()),
+                    Some(self.defaults_warning(
+                        "No había config.json y la copia de seguridad estaba dañada",
+                        &["config.json.bak"],
+                    )),
                 ),
             },
             Err(ReadError::Invalid) => match read_valid(&self.bak_path()) {
-                Ok(config) => (
-                    config,
-                    Some("config.json estaba dañado; se recuperó la última copia buena.".into()),
-                ),
-                Err(_) => (
+                Ok(config) => {
+                    self.set_aside("config.json");
+                    (
+                        config,
+                        Some(
+                            "config.json estaba dañado; se recuperó la última copia buena.".into(),
+                        ),
+                    )
+                }
+                Err(ReadError::Missing) => (
                     Config::default(),
-                    Some(
-                        "config.json estaba dañado y no había copia válida; se usaron los valores por defecto."
-                            .into(),
-                    ),
+                    Some(self.defaults_warning(
+                        "config.json estaba dañado y no había copia de seguridad",
+                        &["config.json"],
+                    )),
+                ),
+                Err(ReadError::Invalid) => (
+                    Config::default(),
+                    Some(self.defaults_warning(
+                        "config.json y su copia de seguridad estaban dañados",
+                        &["config.json", "config.json.bak"],
+                    )),
                 ),
             },
         };
@@ -1055,6 +1106,11 @@ mod tests {
         let loaded = store.load();
         assert_eq!(loaded.config, c);
         assert!(loaded.warning.is_some());
+        assert_eq!(
+            fs::read(store.damaged_path("config.json")).unwrap(),
+            b"{\"version\": 1, \"mast",
+            "el archivo ilegible se aparta"
+        );
     }
 
     #[test]
@@ -1064,7 +1120,19 @@ mod tests {
         fs::write(store.bak_path(), b"{}").unwrap();
         let loaded = store.load();
         assert_eq!(loaded.config, Config::default());
-        assert!(loaded.warning.is_some());
+        assert!(loaded.warning.unwrap().contains("config.json.dañado"));
+        // Guardar los valores por defecto (dos veces: también pisa el .bak)
+        // no toca las copias apartadas.
+        store.save(&loaded.config).unwrap();
+        store.save(&loaded.config).unwrap();
+        assert_eq!(
+            fs::read(store.damaged_path("config.json")).unwrap(),
+            b"no es json"
+        );
+        assert_eq!(
+            fs::read(store.damaged_path("config.json.bak")).unwrap(),
+            b"{}"
+        );
     }
 
     #[test]

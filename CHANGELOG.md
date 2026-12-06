@@ -3,6 +3,12 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.2.1
+
+- Si Mixer no puede leer su configuración, ya no la pierde: antes de usar
+  los valores por defecto la guarda aparte como config.json.dañado, para
+  poder recuperarla.
+
 ## 0.2.0
 
 - Micrófono: nueva columna con tu micrófono de Windows. Puedes

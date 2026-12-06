@@ -39,7 +39,7 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 - **Sin telemetría** ni cuentas.
 - **Sin red**, salvo cuando eliges "Buscar actualizaciones...": entonces lee `latest.json` del último release en GitHub y, si aceptas actualizar, descarga el instalador. El actualizador verifica la firma del instalador con la clave pública incluida en la app antes de ejecutarlo.
 - **Qué escribe en tu equipo:**
-  - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB).
+  - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB). Si un archivo no se puede leer, se aparta como `<nombre>.dañado` en vez de borrarse. La versión de desarrollo usa `%APPDATA%\Mixer-dev\`.
   - El valor `Mixer` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Iniciar con Windows). Al desactivar la opción también se borra su entrada en `...\Explorer\StartupApproved\Run`. El desinstalador quita ambos.
   - Nunca escribe en `HKLM`.
 - **Sin administrador, drivers ni servicios.** No instala dispositivos de audio virtuales.
