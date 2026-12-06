@@ -651,8 +651,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
             self.refresh_inputs();
             self.emit_mic();
         } else if pending.mic {
-            if let Some(mic) = &mut self.mic {
-                mic.listen = device_policy::listen(&mic.endpoint).unwrap_or(false);
+            // Si la lectura falla, se queda el valor que había.
+            if let Some(mic) = &mut self.mic
+                && let Ok(listen) = device_policy::listen(&mic.endpoint)
+            {
+                mic.listen = listen;
             }
             self.emit_mic();
         }
@@ -1721,7 +1724,13 @@ impl<'com, U: UiSink> Engine<'com, U> {
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
-            dial_channel_id: self.config.dial_channel.as_deref(),
+            // Solo si las teclas se registraron: si Windows no lo dejó al
+            // arrancar, la perilla no se ve activa (se guarda la elección).
+            dial_channel_id: self
+                .config
+                .dial_channel
+                .as_deref()
+                .filter(|_| self.volume_keys.is_some()),
             update_notes: (self.config.last_version.as_deref() != Some(CURRENT_VERSION)).then(
                 || NotesView {
                     version: CURRENT_VERSION,

@@ -377,10 +377,6 @@ impl Config {
             .collect()
     }
 
-    /// Pasa el Maestro de las 0.1.x a los canales para que nada suene distinto
-    /// tras actualizar: cada canal queda con maestro × canal y, si el Maestro
-    /// estaba en silencio, en silencio. Devuelve `true` si había algo que pasar
-    /// (hay que guardar). Un valor no válido se descarta.
     /// Olvida un canal del dial que ya no existe (config editada a mano).
     /// Devuelve `true` si cambió algo.
     pub fn drop_stale_dial_channel(&mut self) -> bool {
@@ -394,6 +390,10 @@ impl Config {
         stale
     }
 
+    /// Pasa el Maestro de las 0.1.x a los canales para que nada suene distinto
+    /// tras actualizar: cada canal queda con maestro × canal y, si el Maestro
+    /// estaba en silencio, en silencio. Devuelve `true` si había algo que pasar
+    /// (hay que guardar). Un valor no válido se descarta.
     pub fn fold_legacy_master(&mut self) -> bool {
         let Some(master) = self.legacy_master.take() else {
             return false;
@@ -537,8 +537,15 @@ impl Config {
         match up {
             None => channel.muted = !channel.muted,
             Some(up) => {
-                // Sobre la rejilla de 2 % (un 37 % sube a 38 %, no a 39 %).
-                let steps = (channel.volume / STEP).round() + if up { 1.0 } else { -1.0 };
+                // Al siguiente punto de la rejilla de 2 % en esa dirección: un
+                // 37 % sube a 38 % y baja a 36 %. El margen absorbe el error de
+                // f32 (0.5 / 0.02 da 25.000002, no 25).
+                let pos = channel.volume / STEP;
+                let steps = if up {
+                    (pos + 1e-3).floor() + 1.0
+                } else {
+                    (pos - 1e-3).ceil() - 1.0
+                };
                 channel.volume = (steps * STEP).clamp(0.0, 1.0);
                 channel.muted = false;
             }
@@ -779,6 +786,13 @@ mod tests {
         c.set_channel_volume("game", 0.01).unwrap();
         c.dial_step(Some(false));
         assert_eq!(c.channel("game").unwrap().volume, 0.0);
+        // Un valor impar va al punto de la rejilla más cercano en esa dirección.
+        c.set_channel_volume("game", 0.37).unwrap();
+        c.dial_step(Some(true));
+        assert!((c.channel("game").unwrap().volume - 0.38).abs() < 1e-6);
+        c.set_channel_volume("game", 0.37).unwrap();
+        c.dial_step(Some(false));
+        assert!((c.channel("game").unwrap().volume - 0.36).abs() < 1e-6);
     }
 
     #[test]

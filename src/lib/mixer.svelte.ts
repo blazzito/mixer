@@ -88,6 +88,8 @@ class Mixer {
   #settingsSeq = 0;
   /** Último estado del Maestro que mandó Rust (se aplica al terminar un cambio). */
   #lastMaster: Master | null = null;
+  /** Cuántos avisos del Maestro han llegado (para saber si uno es posterior a un envío). */
+  #masterEvents = 0;
   #dismissed = new Set<string>();
   #chain: Promise<void> = Promise.resolve();
   #busy = 0;
@@ -113,6 +115,7 @@ class Mixer {
           // la tecla de silencio durante un arrastre) se acepta. Al terminar
           // el cambio en curso se aplica el último aviso (`#send`).
           this.#lastMaster = master;
+          this.#masterEvents++;
           if (this.data) this.data.master = this.#withPendingMaster(master);
         }),
         events.onConfirmReset(() => {
@@ -396,6 +399,9 @@ class Mixer {
     for (const app of this.data.apps) {
       if (app.channelId === id) app.channelId = null;
     }
+    // Rust también lo desmarca; si no, un canal nuevo con el mismo id
+    // aparecería con la perilla activa.
+    if (this.data.dialChannelId === id) this.data.dialChannelId = null;
     this.#serial(() => api.deleteChannel(id)).catch((e) => this.#fail(e));
   }
 
@@ -493,8 +499,10 @@ class Mixer {
     this.#slots.set(key, mine);
     void (async () => {
       let current: Call | null = call;
+      let eventsBeforeLast = 0;
       while (current) {
         mine.next = null;
+        eventsBeforeLast = this.#masterEvents;
         try {
           await current();
         } catch (e) {
@@ -503,7 +511,14 @@ class Mixer {
         current = mine.next;
       }
       this.#slots.delete(key);
-      if (key.startsWith("master:") && this.#lastMaster && this.data)
+      // Solo un aviso posterior al último envío: uno anterior traería un
+      // valor ya superado (el aviso y la respuesta no llegan en orden fijo).
+      if (
+        key.startsWith("master:") &&
+        this.#masterEvents > eventsBeforeLast &&
+        this.#lastMaster &&
+        this.data
+      )
         this.data.master = this.#withPendingMaster(this.#lastMaster);
       if (key.startsWith("assign:"))
         this.#pendingAssign.delete(key.slice("assign:".length));
