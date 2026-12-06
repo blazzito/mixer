@@ -3,6 +3,23 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.2.0
+
+- Micrófono: nueva columna con tu micrófono de Windows. Puedes
+  cambiarlo, subir o bajar su volumen, silenciarlo y activar "Escuchar este
+  dispositivo". También muestra su nivel y qué apps lo están usando. Mixer
+  nunca graba: abre el micrófono solo para la barra de nivel, solo con su
+  ventana enfocada y nunca en audífonos Bluetooth.
+- Maestro = volumen de Windows: el Maestro ahora es el volumen de la
+  salida predeterminada y se mantiene sincronizado con Windows, las teclas
+  de volumen y la bandeja. Tus canales suenan igual que antes.
+- Dial a un canal: con la nueva perilla en la cabecera de un canal, el
+  dial de tus audífonos o las teclas de volumen mueven ese canal en vez del
+  volumen de Windows.
+- Configuración: tema claro, iniciar con Windows, iniciar minimizado y
+  buscar actualizaciones, también desde la bandeja.
+- Nueva barra de título y estas notas al actualizar.
+
 ## 0.1.1
 
 - Versión de prueba del actualizador.
