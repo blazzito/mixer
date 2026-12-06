@@ -96,7 +96,11 @@ try {
     # UTF-8 sin BOM (el actualizador lee JSON estricto).
     [System.IO.File]::WriteAllText($latestPath, ($latest | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
 
-    gh release create $tag $setup $latestPath --repo $repo --target $head --title "Mixer $version" --notes $Notes
+    # Las notas van en un archivo: PowerShell 5.1 parte los argumentos con
+    # comillas dobles al pasarlos a un programa externo.
+    $notesPath = Join-Path $bundle "release-notes.md"
+    [System.IO.File]::WriteAllText($notesPath, $Notes, (New-Object System.Text.UTF8Encoding $false))
+    gh release create $tag $setup $latestPath --repo $repo --target $head --title "Mixer $version" --notes-file $notesPath
     if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el release." }
     Write-Host "Publicado: https://github.com/$repo/releases/tag/$tag"
 }
