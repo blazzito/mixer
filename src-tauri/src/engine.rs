@@ -517,6 +517,8 @@ struct Engine<'com, U: UiSink> {
     mic_hotkey: Option<mic_hotkey::MicHotkey>,
     /// El atajo del micrófono está pulsado (modos de mantener).
     mic_hotkey_held: bool,
+    /// Hay un aviso en pantalla que dura mientras se mantiene el atajo.
+    mic_osd_held: bool,
 }
 
 impl<'com, U: UiSink> Engine<'com, U> {
@@ -583,6 +585,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             volume_keys: None,
             mic_hotkey: None,
             mic_hotkey_held: false,
+            mic_osd_held: false,
         };
         engine.refresh_devices();
         engine.refresh_inputs();
@@ -1128,9 +1131,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     /// Se pulsó o se soltó el atajo del micrófono.
     fn mic_hotkey_edge(&mut self, edge: HotkeyEdge) {
-        if edge == HotkeyEdge::Released {
-            // Pase lo que pase después (micro desconectado, atajo cambiado o
-            // quitado mientras se mantenía), el aviso no se queda en pantalla.
+        if edge == HotkeyEdge::Released && self.mic_osd_held {
+            // El aviso de mantener pulsado se va al soltar, pase lo que pase
+            // después (micro desconectado, atajo cambiado o quitado mientras
+            // se mantenía). El de silenciar/activar dura su tiempo.
+            self.mic_osd_held = false;
             self.ui.mic_osd_hide();
         }
         let Some(hotkey) = self.config.mic_hotkey else {
@@ -1164,6 +1169,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 match hotkey.mode {
                     // Mantener: el aviso dura lo que dura la pulsación.
                     MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute if pressed => {
+                        self.mic_osd_held = true;
                         self.ui.mic_osd(muted, hotkey.osd, true);
                     }
                     // Al soltar ya se ocultó arriba.
