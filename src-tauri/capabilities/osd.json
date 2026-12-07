@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "osd",
+  "description": "Permisos del aviso del micrófono: escuchar su evento y avisar que cargó. Nada más.",
+  "windows": ["osd"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-osd-ready"
+  ]
+}

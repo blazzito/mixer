@@ -16,6 +16,7 @@ pub mod encode;
 pub mod engine;
 pub mod logs;
 pub mod mini;
+pub mod osd;
 pub mod state;
 pub mod tray;
 pub mod updater;
@@ -41,6 +42,14 @@ impl UiSink for TauriUi {
             tray.set_muted(payload["muted"].as_bool().unwrap_or(false));
         }
         let _ = self.0.emit(event, payload);
+    }
+
+    fn mic_osd(&self, muted: bool, position: state::OsdPosition, hold: bool) {
+        osd::show(&self.0, muted, position, hold);
+    }
+
+    fn mic_osd_hide(&self) {
+        osd::hide(&self.0);
     }
 }
 
@@ -99,6 +108,8 @@ pub fn run() -> Result<(), String> {
             commands::set_mic_mute,
             commands::set_mic_listen,
             commands::set_dial_channel,
+            commands::set_mic_hotkey,
+            commands::osd_ready,
             commands::mini_ready,
             commands::mini_open_main,
             commands::mini_close,
@@ -168,6 +179,10 @@ pub fn run() -> Result<(), String> {
         .on_window_event(|window, event| {
             // El mezclador pequeño: se oculta al cerrarlo o al perder el foco.
             // Lo demás (tamaño guardado, niveles, micrófono) es de la grande.
+            // El aviso del micrófono no hace nada con sus eventos.
+            if window.label() == osd::OSD_WINDOW {
+                return;
+            }
             if window.label() == mini::MINI_WINDOW {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {

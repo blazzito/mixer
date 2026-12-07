@@ -14,6 +14,7 @@ import {
   type Device,
   type LevelsPayload,
   type Master,
+  type MicHotkey,
   type MicState,
   type MixerState,
   type Settings,
@@ -142,6 +143,13 @@ class Mixer {
     } catch (e) {
       this.loadError = String(e);
     }
+  }
+
+  /** Cambia el atajo del micrófono. Lanza el error de Rust (p. ej. otra app
+   * ya usa esa combinación) para mostrarlo junto al atajo. */
+  async setMicHotkey(hotkey: MicHotkey | null): Promise<void> {
+    await this.#serial(() => api.setMicHotkey(hotkey));
+    await this.#loadState();
   }
 
   /** Vuelve a pedir el estado completo (el mezclador pequeño, al abrirse). */

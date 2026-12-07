@@ -3,7 +3,8 @@
   // Se abre con el engranaje de la ventana o con "Configuración…" en la bandeja.
   // Cada cambio se aplica al momento (Rust lo guarda y sincroniza la bandeja).
   import { onMount } from "svelte";
-  import { api, type Theme } from "./api";
+  import { api, type MicHotkey, type MicHotkeyMode, type OsdPosition, type Theme } from "./api";
+  import { blocksTyping, comboLabel, isAllowedKey, MODES, OSD_POSITIONS } from "./hotkeys";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
 
@@ -41,6 +42,62 @@
     api.checkUpdates().catch(() => {});
   }
 
+  // --- Atajo del micrófono ---
+  const hotkey = $derived(mixer.data?.micHotkey ?? null);
+  let recording = $state(false);
+  let hotkeyError = $state<string | null>(null);
+  /** Modo y sonido elegidos antes de tener atajo. */
+  let pendingMode = $state<MicHotkeyMode>("toggle");
+  let pendingSound = $state(true);
+  let pendingOsd = $state<OsdPosition>("bottomRight");
+  const osd = $derived(hotkey?.osd ?? pendingOsd);
+  const mode = $derived(hotkey?.mode ?? pendingMode);
+  const sound = $derived(hotkey?.sound ?? pendingSound);
+  const MODIFIER_KEYS = new Set([0x10, 0x11, 0x12, 0x5b, 0x5c]);
+
+  async function applyHotkey(next: MicHotkey | null): Promise<void> {
+    hotkeyError = null;
+    try {
+      await mixer.setMicHotkey(next);
+    } catch (e) {
+      hotkeyError = String(e);
+    }
+  }
+
+  function onRecordKey(e: KeyboardEvent): void {
+    if (!recording) return;
+    // Mientras se graba, ninguna tecla hace otra cosa (ni Esc cierra el diálogo).
+    e.preventDefault();
+    e.stopPropagation();
+    const key = e.keyCode;
+    if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      recording = false;
+      return;
+    }
+    if (MODIFIER_KEYS.has(key)) return; // falta la tecla principal
+    if (!isAllowedKey(key)) {
+      hotkeyError = "Esa tecla no sirve como atajo.";
+      return;
+    }
+    recording = false;
+    void applyHotkey({ key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, mode, sound, osd });
+  }
+
+  function setMode(next: MicHotkeyMode): void {
+    pendingMode = next;
+    if (hotkey) void applyHotkey({ ...hotkey, mode: next });
+  }
+
+  function setOsd(next: OsdPosition): void {
+    pendingOsd = next;
+    if (hotkey) void applyHotkey({ ...hotkey, osd: next });
+  }
+
+  function setSound(next: boolean): void {
+    pendingSound = next;
+    if (hotkey) void applyHotkey({ ...hotkey, sound: next });
+  }
+
   function resetAudio(): void {
     close();
     mixer.confirmingReset = true;
@@ -71,6 +128,9 @@
           <Icon name="close" size={16} />
         </button>
       </header>
+
+      <!-- Solo esto se desplaza; el título queda fijo. -->
+      <div class="body">
 
       <section aria-labelledby="settings-look">
         <h3 id="settings-look">Apariencia</h3>
@@ -123,6 +183,99 @@
         </label>
       </section>
 
+      <section aria-labelledby="settings-mic">
+        <h3 id="settings-mic">Atajo del micrófono</h3>
+        <div class="row">
+          <span class="text">
+            <span class="label">
+              {recording ? "Pulsa la combinación…" : hotkey ? comboLabel(hotkey) : "Sin atajo"}
+            </span>
+            <span class="hint">
+              {recording
+                ? "Esc para cancelar."
+                : "Funciona en cualquier app. La combinación deja de llegar a las demás apps."}
+            </span>
+          </span>
+          <span class="actions">
+            <button
+              type="button"
+              class="secondary"
+              class:recording
+              onclick={() => {
+                hotkeyError = null;
+                recording = !recording;
+              }}
+              onkeydown={onRecordKey}
+              onblur={() => (recording = false)}
+            >
+              {recording ? "Esperando…" : hotkey ? "Cambiar" : "Elegir atajo"}
+            </button>
+            {#if hotkey && !recording}
+              <button type="button" class="secondary" onclick={() => applyHotkey(null)}>
+                Quitar
+              </button>
+            {/if}
+          </span>
+        </div>
+        {#if hotkeyError}
+          <p class="note error" role="alert">{hotkeyError}</p>
+        {:else if hotkey && blocksTyping(hotkey)}
+          <p class="note">
+            Con {comboLabel(hotkey)} solo, esa tecla ya no se escribe en ninguna app. Mejor con
+            Ctrl o Alt, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+          </p>
+        {/if}
+        <div class="modes" role="radiogroup" aria-label="Qué hace el atajo">
+          {#each MODES as option (option.value)}
+            <label class="row mode" class:checked={mode === option.value}>
+              <input
+                type="radio"
+                name="mic-mode"
+                value={option.value}
+                checked={mode === option.value}
+                onchange={() => setMode(option.value)}
+              />
+              <span class="text">
+                <span class="label">{option.label}</span>
+                <span class="hint">{option.hint}</span>
+              </span>
+            </label>
+          {/each}
+        </div>
+        <div class="row stacked">
+          <span class="text">
+            <span class="label" id="osd-label">Aviso en pantalla</span>
+            <span class="hint">Encima de todo, también de juegos en ventana sin bordes.</span>
+          </span>
+          <div class="segmented" role="radiogroup" aria-labelledby="osd-label">
+            {#each OSD_POSITIONS as option (option.value)}
+              <label class:checked={osd === option.value}>
+                <input
+                  type="radio"
+                  name="mic-osd"
+                  value={option.value}
+                  checked={osd === option.value}
+                  onchange={() => setOsd(option.value)}
+                />
+                {option.label}
+              </label>
+            {/each}
+          </div>
+        </div>
+        <label class="row">
+          <span class="text">
+            <span class="label">Sonido al silenciar y activar</span>
+            <span class="hint">Un tono corto, para saber el estado sin mirar.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={sound}
+            onchange={(e) => setSound(e.currentTarget.checked)}
+          />
+        </label>
+      </section>
+
       <section aria-labelledby="settings-updates">
         <h3 id="settings-updates">Actualizaciones</h3>
         <div class="row">
@@ -146,12 +299,74 @@
           <button type="button" class="secondary" onclick={resetAudio}>Restablecer…</button>
         </div>
       </section>
+      </div>
     </div>
   {/if}
 </dialog>
 
 <style>
+  .actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .secondary.recording {
+    border-color: var(--master);
+    color: var(--master);
+  }
+
+  .note {
+    margin: 0;
+    padding: 0 2px;
+    color: var(--warning-text);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .note.error {
+    color: var(--danger-text);
+  }
+
+  .modes {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-height: 0;
+    margin-right: calc(-1 * var(--space-2));
+    padding-right: var(--space-2);
+    overflow-y: auto;
+  }
+
+  /* Texto arriba y opciones debajo (no caben al lado). */
+  .row.stacked {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .row.mode {
+    justify-content: flex-start;
+    gap: 10px;
+    cursor: pointer;
+  }
+
+  /* Separados del borde: el área con scroll recorta lo que se sale. */
+  .row.mode input {
+    margin: 2px 0 0 4px;
+    accent-color: var(--master);
+  }
+
   dialog {
+    /* El tamaño lo limita .card; el diálogo en sí nunca se desplaza. */
+    max-height: none;
+    overflow: hidden;
     padding: 0;
     border: none;
     background: transparent;
@@ -167,6 +382,7 @@
     flex-direction: column;
     gap: var(--space-4);
     width: 440px;
+    max-height: calc(100vh - var(--titlebar-h) - 64px);
     padding: var(--space-4);
     border: 1px solid var(--border);
     border-top: 3px solid var(--master);

@@ -20,9 +20,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::audio::ComThread;
+use crate::audio::beep;
 use crate::audio::device_policy::{self, DevicePolicy};
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
 use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream};
+use crate::audio::mic_hotkey::{self, Combo, HotkeyEdge};
 use crate::audio::notify::{AudioEvent, EventSink};
 use crate::audio::policy::AudioPolicy;
 use crate::audio::sessions::{AudioSession, DeviceSessions, SessionWatch};
@@ -32,7 +34,7 @@ use crate::encode;
 use crate::logs;
 use crate::state::{
     self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded,
-    Settings, WindowState,
+    MicHotkey, MicHotkeyMode, OsdPosition, Settings, WindowState,
 };
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
@@ -63,6 +65,8 @@ const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófo
 const NO_MIC: &str = "No hay ningún micrófono conectado.";
 const DIAL_FAILED: &str =
     "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.";
+const MIC_HOTKEY_FAILED: &str =
+    "Windows no dejó registrar ese atajo: otra app ya usa esa combinación.";
 const NO_OUTPUT: &str = "No hay ninguna salida de audio predeterminada.";
 const MASTER_CHANGE_FAILED: &str =
     "Windows no dejó cambiar el volumen de la salida predeterminada.";
@@ -86,6 +90,11 @@ pub mod events {
 /// Hacia dónde manda el motor los eventos (en la app, la ventana de Tauri).
 pub trait UiSink: Send + 'static {
     fn emit(&self, event: &str, payload: Value);
+    /// Aviso en pantalla del atajo del micrófono (silenciado o activo). Con
+    /// `hold`, se queda hasta `mic_osd_hide` (se mantiene el atajo).
+    fn mic_osd(&self, _muted: bool, _position: OsdPosition, _hold: bool) {}
+    /// Quita el aviso (se soltó el atajo).
+    fn mic_osd_hide(&self) {}
 }
 
 /// Peticiones de la interfaz.
@@ -175,6 +184,10 @@ pub enum Request {
     /// Canal que mueven las teclas de volumen (el dial), o ninguno.
     SetDialChannel {
         id: Option<String>,
+    },
+    /// Atajo de teclado del micrófono, o ninguno.
+    SetMicHotkey {
+        hotkey: Option<MicHotkey>,
     },
     /// La ventana ganó o perdió el foco.
     SetWindowFocused {
@@ -344,6 +357,8 @@ struct StateView<'a> {
     update_notes: Option<NotesView>,
     /// Canal que mueve el dial (las teclas de volumen), si hay uno.
     dial_channel_id: Option<&'a str>,
+    /// Atajo del micrófono, si está registrado.
+    mic_hotkey: Option<MicHotkey>,
     /// `false` si Windows no deja cambiar la salida por app (solo volúmenes).
     policy_available: bool,
     mic: MicView<'a>,
@@ -498,6 +513,10 @@ struct Engine<'com, U: UiSink> {
     mic_apps: Vec<MicAppView>,
     /// Atajos de las teclas de volumen: solo con un canal marcado para el dial.
     volume_keys: Option<VolumeKeys>,
+    /// Atajo del micrófono registrado (hilo propio).
+    mic_hotkey: Option<mic_hotkey::MicHotkey>,
+    /// El atajo del micrófono está pulsado (modos de mantener).
+    mic_hotkey_held: bool,
 }
 
 impl<'com, U: UiSink> Engine<'com, U> {
@@ -562,6 +581,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
             mic_sessions: Vec::new(),
             mic_apps: Vec::new(),
             volume_keys: None,
+            mic_hotkey: None,
+            mic_hotkey_held: false,
         };
         engine.refresh_devices();
         engine.refresh_inputs();
@@ -576,6 +597,13 @@ impl<'com, U: UiSink> Engine<'com, U> {
         if let Err(e) = engine.sync_volume_keys() {
             engine.warnings.push(e.to_string());
         }
+        if engine.config.drop_invalid_mic_hotkey() {
+            engine.mark_dirty();
+        }
+        if let Err(e) = engine.sync_mic_hotkey() {
+            engine.warnings.push(e.to_string());
+        }
+        engine.enforce_push_to_talk();
         engine.apply_all();
         engine.update_apps();
         Ok(engine)
@@ -634,6 +662,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Msg::Audio(AudioEvent::MicChanged) => pending.mic = true,
             // Al momento, no por lotes: cada paso del dial cuenta.
             Msg::Audio(AudioEvent::VolumeKey(key)) => self.volume_key(key),
+            Msg::Audio(AudioEvent::MicHotkey(edge)) => self.mic_hotkey_edge(edge),
             Msg::Shutdown => return false,
         }
         true
@@ -890,6 +919,24 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 // Si era el del dial, los atajos se quitan.
                 let _ = self.sync_volume_keys();
             }
+            Request::SetMicHotkey { hotkey } => {
+                let previous = self.config.mic_hotkey;
+                self.config.set_mic_hotkey(hotkey)?;
+                if let Err(e) = self.sync_mic_hotkey() {
+                    // Vuelve al atajo de antes (que sí estaba registrado).
+                    self.config.mic_hotkey = previous;
+                    let _ = self.sync_mic_hotkey();
+                    return Err(e);
+                }
+                let was_ptt = previous.is_some_and(|h| h.mode == MicHotkeyMode::PushToTalk);
+                let is_ptt = self.push_to_talk();
+                if was_ptt && !is_ptt {
+                    // Ya no hace falta tenerlo silenciado.
+                    let _ = self.with_mic_volume(|v| v.set_muted(false));
+                }
+                self.enforce_push_to_talk();
+                self.emit_mic();
+            }
             Request::SetDialChannel { id } => {
                 self.config.set_dial_channel(id)?;
                 if let Err(e) = self.sync_volume_keys() {
@@ -1024,6 +1071,98 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 logs::warn(&e);
                 Err(ConfigError::Audio(DIAL_FAILED))
             }
+        }
+    }
+
+    /// Registra el atajo del micrófono de la config (o lo quita si no hay).
+    /// Siempre empieza de cero: la combinación pudo cambiar.
+    fn sync_mic_hotkey(&mut self) -> Result<(), ConfigError> {
+        self.mic_hotkey = None;
+        self.mic_hotkey_held = false;
+        let Some(hotkey) = self.config.mic_hotkey else {
+            return Ok(());
+        };
+        let combo = Combo {
+            key: hotkey.key,
+            ctrl: hotkey.ctrl,
+            alt: hotkey.alt,
+            shift: hotkey.shift,
+        };
+        let sink = self.sink.clone();
+        match mic_hotkey::MicHotkey::start(
+            combo,
+            Arc::new(move |edge| sink(AudioEvent::MicHotkey(edge))),
+        ) {
+            Ok(registered) => {
+                self.mic_hotkey = Some(registered);
+                Ok(())
+            }
+            Err(e) => {
+                logs::warn(&e);
+                Err(ConfigError::Audio(MIC_HOTKEY_FAILED))
+            }
+        }
+    }
+
+    /// El atajo registrado está en modo "pulsar para hablar".
+    fn push_to_talk(&self) -> bool {
+        self.mic_hotkey.is_some()
+            && self
+                .config
+                .mic_hotkey
+                .is_some_and(|h| h.mode == MicHotkeyMode::PushToTalk)
+    }
+
+    /// En "pulsar para hablar", el micrófono está silenciado mientras no se
+    /// pulse el atajo (también uno recién conectado).
+    fn enforce_push_to_talk(&self) {
+        if self.push_to_talk() && !self.mic_hotkey_held {
+            let _ = self.with_mic_volume(|v| v.set_muted(true));
+        }
+    }
+
+    /// Se pulsó o se soltó el atajo del micrófono.
+    fn mic_hotkey_edge(&mut self, edge: HotkeyEdge) {
+        let Some(hotkey) = self.config.mic_hotkey else {
+            return;
+        };
+        self.mic_hotkey_held = edge == HotkeyEdge::Pressed;
+        let pressed = self.mic_hotkey_held;
+        let muted = match hotkey.mode {
+            MicHotkeyMode::PushToTalk => !pressed,
+            MicHotkeyMode::PushToMute => pressed,
+            MicHotkeyMode::Toggle => {
+                if !pressed {
+                    return;
+                }
+                let current = self
+                    .mic
+                    .as_ref()
+                    .and_then(|m| m.volume.as_ref())
+                    .and_then(|v| v.muted().ok());
+                let Some(current) = current else {
+                    return;
+                };
+                !current
+            }
+        };
+        if self.with_mic_volume(|v| v.set_muted(muted)).is_ok() {
+            if hotkey.sound {
+                beep::play(muted);
+            }
+            if hotkey.osd != OsdPosition::Off {
+                match hotkey.mode {
+                    // Mantener: el aviso dura lo que dura la pulsación.
+                    MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute if pressed => {
+                        self.ui.mic_osd(muted, hotkey.osd, true);
+                    }
+                    MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute => {
+                        self.ui.mic_osd_hide();
+                    }
+                    MicHotkeyMode::Toggle => self.ui.mic_osd(muted, hotkey.osd, false),
+                }
+            }
+            self.emit_mic();
         }
     }
 
@@ -1222,6 +1361,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
         self.meter_note = None;
         self.mic = id.and_then(|id| self.open_mic(id));
         self.sync_mic_stream();
+        // Un micrófono nuevo también empieza silenciado en "pulsar para hablar".
+        self.enforce_push_to_talk();
     }
 
     fn open_mic(&self, id: &str) -> Option<Mic<'com>> {
@@ -1734,6 +1875,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             settings: &self.config.settings,
             // Solo si las teclas se registraron: si Windows no lo dejó al
             // arrancar, la perilla no se ve activa (se guarda la elección).
+            mic_hotkey: self.config.mic_hotkey.filter(|_| self.mic_hotkey.is_some()),
             dial_channel_id: self
                 .config
                 .dial_channel

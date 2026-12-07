@@ -44,6 +44,8 @@ pub enum AudioEvent {
     MicChanged,
     /// Se presionó una tecla de volumen con un canal marcado para el dial.
     VolumeKey(VolumeKey),
+    /// Se pulsó o se soltó el atajo del micrófono.
+    MicHotkey(super::mic_hotkey::HotkeyEdge),
 }
 
 /// Destino de los avisos. Debe ser rápido y no entrar en pánico.

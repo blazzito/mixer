@@ -2,6 +2,7 @@ import { mount } from "svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App.svelte";
 import MiniApp from "./MiniApp.svelte";
+import OsdApp from "./OsdApp.svelte";
 import "./styles/theme.css";
 
 // Mixer es una app, no una página: sin el menú contextual del navegador
@@ -31,6 +32,9 @@ if (!target) {
   throw new Error("No se encontró el contenedor #app");
 }
 
-// La misma página sirve a las dos ventanas: la grande y el mezclador pequeño.
-const mini = getCurrentWindow().label === "mini";
-export default mini ? mount(MiniApp, { target }) : mount(App, { target });
+// La misma página sirve a las tres ventanas: la grande, el mezclador pequeño
+// y el aviso del micrófono.
+const VIEWS = { mini: MiniApp, osd: OsdApp } as const;
+const label = getCurrentWindow().label;
+const view = label === "mini" || label === "osd" ? VIEWS[label] : App;
+export default mount(view, { target });

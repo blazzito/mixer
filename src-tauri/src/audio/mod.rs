@@ -6,12 +6,14 @@
 //! Hilos: los objetos COM de aquí no son `Send`, así que el compilador impide
 //! moverlos de hilo. Quien los use debe crear antes un [`ComThread`] en ese hilo.
 
+pub mod beep;
 mod com;
 pub mod device_policy;
 pub mod devices;
 pub mod endpoint;
 mod error;
 pub mod icons;
+pub mod mic_hotkey;
 pub mod notify;
 pub mod policy;
 pub mod process;

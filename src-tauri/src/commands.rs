@@ -38,6 +38,8 @@ pub const NAMES: &[&str] = &[
     "set_mic_volume",
     "set_mic_mute",
     "set_mic_listen",
+    "set_mic_hotkey",
+    "osd_ready",
     "mini_ready",
     "mini_open_main",
     "mini_close",
@@ -241,25 +243,28 @@ mod tests {
         let build = include_str!("../build.rs");
         let capabilities = include_str!("../capabilities/default.json");
         let mini = include_str!("../capabilities/mini.json");
+        let osd = include_str!("../capabilities/osd.json");
         for name in super::NAMES {
             assert!(
                 build.contains(&format!("\"{name}\"")),
                 "{name} falta en build.rs"
             );
             let permission = format!("\"allow-{}\"", name.replace('_', "-"));
-            // Los del mezclador pequeño, solo en sus permisos.
-            let (file, other) = if name.starts_with("mini_") {
-                (mini, capabilities)
+            // Los del mezclador pequeño y del aviso, solo en sus permisos.
+            let own = if name.starts_with("mini_") {
+                mini
+            } else if name.starts_with("osd_") {
+                osd
             } else {
-                (capabilities, mini)
+                capabilities
             };
             assert!(
-                file.contains(&permission),
+                own.contains(&permission),
                 "{permission} falta en capabilities"
             );
-            if name.starts_with("mini_") {
+            if !std::ptr::eq(own, capabilities) {
                 assert!(
-                    !other.contains(&permission),
+                    !capabilities.contains(&permission),
                     "{permission} no va en la ventana grande"
                 );
             }
@@ -276,6 +281,25 @@ mod tests {
 #[tauri::command]
 pub async fn set_dial_channel(engine: State<'_, EngineHandle>, id: Option<String>) -> Reply {
     call(engine, Request::SetDialChannel { id }).await
+}
+
+/// Atajo de teclado del micrófono; `null` = ninguno.
+#[tauri::command]
+pub async fn set_mic_hotkey(
+    engine: State<'_, EngineHandle>,
+    hotkey: Option<crate::state::MicHotkey>,
+) -> Reply {
+    call(engine, Request::SetMicHotkey { hotkey }).await
+}
+
+/// La ventana del aviso del micrófono ya cargó.
+#[tauri::command]
+pub fn osd_ready(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != crate::osd::OSD_WINDOW {
+        return Err("Solo para el aviso del micrófono.".into());
+    }
+    crate::osd::ready(window.app_handle());
+    Ok(())
 }
 
 // --- Mezclador pequeño -----------------------------------------------------------

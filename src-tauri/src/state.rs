@@ -75,6 +75,71 @@ pub struct Config {
     /// las maneja como siempre (mueven el Maestro).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dial_channel: Option<String>,
+    /// Atajo de teclado del micrófono, o ninguno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_hotkey: Option<MicHotkey>,
+}
+
+/// Qué hace el atajo del micrófono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MicHotkeyMode {
+    /// Silenciado; se abre mientras se mantiene la tecla.
+    PushToTalk,
+    /// Cada pulsación silencia o activa.
+    Toggle,
+    /// Abierto; se silencia mientras se mantiene la tecla.
+    PushToMute,
+}
+
+/// Atajo del micrófono: una tecla (código de tecla virtual de Windows) con
+/// Ctrl, Alt o Shift opcionales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MicHotkey {
+    pub key: u32,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    pub mode: MicHotkeyMode,
+    /// Sonido corto al silenciar y al activar.
+    #[serde(default)]
+    pub sound: bool,
+    /// Dónde sale el aviso en pantalla al silenciar o activar.
+    #[serde(default)]
+    pub osd: OsdPosition,
+}
+
+/// Posición del aviso en pantalla del atajo del micrófono.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OsdPosition {
+    /// Sin aviso.
+    Off,
+    /// Junto a la bandeja, donde sale el mezclador pequeño.
+    #[default]
+    BottomRight,
+    TopCenter,
+    BottomCenter,
+}
+
+impl MicHotkey {
+    /// Teclas que no sirven como atajo: botones del mouse, modificadores
+    /// solos, Windows, las de volumen (las usa el dial) y las reservadas.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        let forbidden = matches!(
+            self.key,
+            0x00..=0x07 | 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 | 0xAD..=0xAF | 0xE5 | 0xFF..
+        );
+        if forbidden {
+            Err(ConfigError::InvalidHotkey)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Maestro guardado por las 0.1.x.
@@ -193,6 +258,7 @@ impl Default for Config {
             // Instalación nueva: no hay novedades que mostrar.
             last_version: Some(CURRENT_VERSION.to_owned()),
             dial_channel: None,
+            mic_hotkey: None,
             settings: Settings::default(),
             window: None,
         }
@@ -231,6 +297,7 @@ pub enum ConfigError {
     UnknownApp(String),
     UnknownDevice(String),
     InvalidOrder,
+    InvalidHotkey,
     /// El archivo cargado no cumple las reglas (solo al leer de disco).
     InvalidFile(String),
     /// Windows no dejó hacer el cambio (el texto se muestra tal cual).
@@ -260,6 +327,7 @@ impl fmt::Display for ConfigError {
             Self::UnknownDevice(id) => {
                 write!(f, "El dispositivo {:?} no está conectado.", short(id))
             }
+            Self::InvalidHotkey => write!(f, "Esa tecla no sirve como atajo."),
             Self::InvalidOrder => write!(
                 f,
                 "El nuevo orden no contiene exactamente los canales actuales."
@@ -375,6 +443,25 @@ impl Config {
             .filter(|(_, ch)| ch.as_str() == id)
             .map(|(exe, _)| exe.clone())
             .collect()
+    }
+
+    /// Cambia el atajo del micrófono (`None` = ninguno).
+    pub fn set_mic_hotkey(&mut self, hotkey: Option<MicHotkey>) -> Result<(), ConfigError> {
+        if let Some(hotkey) = &hotkey {
+            hotkey.check()?;
+        }
+        self.mic_hotkey = hotkey;
+        Ok(())
+    }
+
+    /// Olvida un atajo del micrófono no válido (config editada a mano).
+    /// Devuelve `true` si cambió algo.
+    pub fn drop_invalid_mic_hotkey(&mut self) -> bool {
+        let invalid = self.mic_hotkey.is_some_and(|h| h.check().is_err());
+        if invalid {
+            self.mic_hotkey = None;
+        }
+        invalid
     }
 
     /// Olvida un canal del dial que ya no existe (config editada a mano).
@@ -844,6 +931,39 @@ mod tests {
         c.set_channel_volume("game", 0.37).unwrap();
         c.dial_step(Some(false));
         assert!((c.channel("game").unwrap().volume - 0.36).abs() < 1e-6);
+    }
+
+    #[test]
+    fn atajo_del_micro_valida_la_tecla() {
+        let mut c = Config::default();
+        let hotkey = |key| MicHotkey {
+            key,
+            ctrl: true,
+            alt: false,
+            shift: false,
+            mode: MicHotkeyMode::Toggle,
+            sound: false,
+            osd: OsdPosition::default(),
+        };
+        assert!(c.set_mic_hotkey(Some(hotkey(0x4D))).is_ok()); // M
+        assert!(c.set_mic_hotkey(Some(hotkey(0x13))).is_ok()); // Pausa
+        // Mouse, Ctrl solo, Windows, volumen (dial) y fuera de rango no.
+        for bad in [0x01, 0x11, 0x5B, 0xA2, 0xAF, 0xFF, 0x1_0000] {
+            assert!(c.set_mic_hotkey(Some(hotkey(bad))).is_err(), "{bad:#x}");
+        }
+        assert_eq!(
+            c.mic_hotkey.map(|h| h.key),
+            Some(0x13),
+            "un error no cambia nada"
+        );
+        c.set_mic_hotkey(None).unwrap();
+        assert!(c.mic_hotkey.is_none());
+        // Uno inválido en el archivo se descarta al cargar.
+        c.mic_hotkey = Some(hotkey(0x11));
+        assert!(c.drop_invalid_mic_hotkey());
+        assert!(c.mic_hotkey.is_none());
+        let json = r#"{"key":77,"mode":"pushToTalk","otro":1}"#;
+        assert!(serde_json::from_str::<MicHotkey>(json).is_err());
     }
 
     #[test]

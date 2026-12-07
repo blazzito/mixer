@@ -31,6 +31,8 @@ fn main() {
         "set_mic_mute",
         "set_mic_listen",
         "set_dial_channel",
+        "set_mic_hotkey",
+        "osd_ready",
         "mini_ready",
         "mini_open_main",
         "mini_close",

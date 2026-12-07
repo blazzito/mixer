@@ -33,6 +33,7 @@
     "allow-set-mic-volume",
     "allow-set-mic-mute",
     "allow-set-mic-listen",
-    "allow-set-dial-channel"
+    "allow-set-dial-channel",
+    "allow-set-mic-hotkey"
   ]
 }

@@ -93,6 +93,8 @@ export interface MixerState {
   policyAvailable: boolean;
   /** Canal que mueve el dial (las teclas de volumen), o null. */
   dialChannelId: string | null;
+  /** Atajo del micrófono, si está registrado. */
+  micHotkey: MicHotkey | null;
   mic: MicState;
   warnings: string[];
 }
@@ -127,6 +129,24 @@ export type UpdateStatus =
   /** `progress` es null si no se conoce el tamaño de la descarga. */
   | { state: "downloading"; progress: number | null }
   | { state: "error"; action: "check" | "install" };
+
+/** Pulsar para hablar, silenciar/activar, pulsar para silenciar. */
+export type MicHotkeyMode = "pushToTalk" | "toggle" | "pushToMute";
+
+/** Dónde sale el aviso en pantalla del atajo del micrófono. */
+export type OsdPosition = "off" | "bottomRight" | "topCenter" | "bottomCenter";
+
+/** Atajo del micrófono: código de tecla virtual de Windows + modificadores. */
+export interface MicHotkey {
+  key: number;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  mode: MicHotkeyMode;
+  /** Sonido corto al silenciar y al activar. */
+  sound: boolean;
+  osd: OsdPosition;
+}
 
 export const api = {
   getState: () => invoke<MixerState>("get_state"),
@@ -176,11 +196,15 @@ export const api = {
   setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),
   /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */
   setDialChannel: (id: string | null) => invoke("set_dial_channel", { id }),
+  /** Atajo del micrófono; null = ninguno. */
+  setMicHotkey: (hotkey: MicHotkey | null) => invoke("set_mic_hotkey", { hotkey }),
   // Mezclador pequeño (solo desde su ventana).
   /** Ya pintó con este tamaño (px lógicos): Rust lo coloca y lo muestra. */
   miniReady: (width: number, height: number) => invoke("mini_ready", { width, height }),
   miniOpenMain: () => invoke("mini_open_main"),
   miniClose: () => invoke("mini_close"),
+  /** El aviso del micrófono ya cargó (solo desde su ventana). */
+  osdReady: () => invoke("osd_ready"),
 };
 
 export const events = {
@@ -213,6 +237,9 @@ export const events = {
   /** Cambió el micrófono (dispositivo, volumen desde Windows, apps que lo usan…). */
   onMic: (cb: (mic: MicState) => void): Promise<UnlistenFn> =>
     listen<MicState>("mic-changed", (e) => cb(e.payload)),
+  /** Mostrar el aviso del micrófono (solo su ventana). */
+  onOsdShow: (cb: (payload: { muted: boolean }) => void): Promise<UnlistenFn> =>
+    listen<{ muted: boolean }>("osd-show", (e) => cb(e.payload)),
   /** El mezclador pequeño se va a mostrar otra vez: ponerse al día. */
   onMiniOpen: (cb: () => void): Promise<UnlistenFn> => listen("mini-open", () => cb()),
   /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */
