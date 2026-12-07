@@ -115,7 +115,8 @@ const USAGE: &str = "uso:
   mixer-voz-setup quitar-todo
   mixer-voz-setup ajuste <micrófono> <nombre> <valor>
 <micrófono> es el id que muestra `lista`.
-<nombre>: Activo, Graves, CorteHz, Ruido (0-100), Puerta, PuertaDb (dB bajo cero).";
+<nombre>: Activo, Graves, CorteHz, Ruido (0-100), Puerta, PuertaDb (dB bajo cero),
+  Ecualizador, Eq1Db… (décimas de dB), DeEsser, Nivelar, Ganancia, Orden…";
 
 /// Acepta `{0.0.1.00000000}.{guid}` o `{guid}`; devuelve `{guid}` en
 /// minúsculas (el nombre de la clave del micrófono).
@@ -543,19 +544,16 @@ fn create_settings(guid: &str) -> Res<()> {
     let key = LOCAL_MACHINE
         .create(&path)
         .map_err(|e| format!("no se pudieron crear los ajustes: {e}"))?;
-    let d = Settings::default();
-    for (name, value) in [
-        (ids::ACTIVE_VALUE, u32::from(d.enabled)),
-        (ids::HIGH_PASS_VALUE, u32::from(d.high_pass)),
-        (ids::CUTOFF_VALUE, d.cutoff_hz),
-        (ids::NOISE_VALUE, d.noise),
-        (ids::GATE_VALUE, u32::from(d.gate)),
-        (ids::GATE_DB_VALUE, d.gate_db),
-    ] {
-        if key.get_u32(name).is_err() {
-            key.set_u32(name, value)
-                .map_err(|e| format!("no se pudieron crear los ajustes: {e}"))?;
+    let mut failed = None;
+    Settings::default().write(|name, value| {
+        if key.get_u32(name).is_err()
+            && let Err(e) = key.set_u32(name, value)
+        {
+            failed = Some(format!("no se pudieron crear los ajustes: {e}"));
         }
+    });
+    if let Some(e) = failed {
+        return Err(e);
     }
     // El ajuste general de la fase 1 ya no se usa.
     if let Ok(general) = LOCAL_MACHINE.create(ids::SETTINGS_KEY) {
@@ -575,19 +573,21 @@ fn read_settings(guid: &str) -> Settings {
 /// Cambia un ajuste de un micrófono. No hace falta administrador: es lo
 /// mismo que hará Mixer. Se aplica en vivo.
 fn set_value(guid: &str, name: &str, value: &str) -> Res<()> {
-    const NAMES: [&str; 6] = [
-        ids::ACTIVE_VALUE,
-        ids::HIGH_PASS_VALUE,
-        ids::CUTOFF_VALUE,
-        ids::NOISE_VALUE,
-        ids::GATE_VALUE,
-        ids::GATE_DB_VALUE,
-    ];
-    let name = NAMES
+    // Solo los nombres que conoce el efecto.
+    let mut names = Vec::new();
+    Settings::default().write(|n, _| names.push(n.to_string()));
+    let name = names
         .iter()
         .find(|n| n.eq_ignore_ascii_case(name))
         .ok_or(USAGE)?;
-    let value: u32 = value.parse().map_err(|_| "el valor debe ser un número")?;
+    // Con signo para las ganancias (se guardan en complemento a dos).
+    let value: u32 = match value.parse::<u32>() {
+        Ok(v) => v,
+        Err(_) => value
+            .parse::<i32>()
+            .map(|v| v as u32)
+            .map_err(|_| "el valor debe ser un número")?,
+    };
     let path = ids::mic_key(guid).ok_or("micrófono inválido")?;
     LOCAL_MACHINE
         .options()

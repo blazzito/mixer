@@ -39,6 +39,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",                     # CoInitializeEx, CoCreateInstance, CoTaskMemFree
     "Win32_Storage_FileSystem",             # nombre de la app: GetFileVersionInfoW
     "Win32_System_Com_StructuredStorage",   # PROPVARIANT
+    "Win32_System_Memory",                  # leer los medidores de Mejorar voz
     "Win32_System_Threading",               # OpenProcess, QueryFullProcessImageNameW
     "Win32_System_Variant",
     "Win32_System_WinRT",                   # RoGetActivationFactory

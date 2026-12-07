@@ -1,4 +1,5 @@
-//! La cadena de "Mejorar voz": graves → ruido → puerta → limitador.
+//! La cadena de "Mejorar voz": graves → ruido → [puerta, ecualizador,
+//! de-esser y "Nivelar voz", en el orden elegido] → ganancia → limitador.
 //!
 //! Los ajustes cambian en vivo sin clics: cada bloque se mezcla con lo que
 //! entra en él mediante una proporción que se mueve suavemente (unos 20 ms)
@@ -13,8 +14,10 @@
 
 use crate::HighPass;
 use crate::denoise::{self, Denoise};
-use crate::dynamics::{Gate, Limiter, peak};
-use crate::settings::Settings;
+use crate::dynamics::{Compressor, DeEsser, Gain, Gate, Limiter, peak};
+use crate::eq::Eq;
+use crate::meter::{Meters, Probe, Stat};
+use crate::settings::{Block, Settings};
 
 /// Tiempo de las mezclas al cambiar un ajuste.
 const FADE_S: f32 = 0.02;
@@ -95,6 +98,10 @@ pub struct Voice {
     high_pass: HighPass,
     denoise: Option<Denoise>,
     gate: Gate,
+    eq: Eq,
+    deesser: Option<DeEsser>,
+    compressor: Compressor,
+    gain: Gain,
     limiter: Limiter,
     /// Original, para el interruptor general.
     dry: Delay,
@@ -103,8 +110,13 @@ pub struct Voice {
     wet: Mix,
     hp_mix: Mix,
     noise_mix: Mix,
+    eq_mix: Mix,
+    deess_mix: Mix,
+    level_mix: Mix,
     /// La cadena estuvo apagada del todo: al volver se limpia su memoria.
     resting: bool,
+    /// Medidores para el panel de Mixer (apagados si nadie mira).
+    probe: Probe,
 }
 
 impl Voice {
@@ -131,19 +143,38 @@ impl Voice {
             high_pass,
             denoise,
             gate: Gate::new(rate, -(settings.gate_db as f32)),
+            eq: Eq::new(rate, channels, &settings.bands),
+            deesser: DeEsser::new(rate, channels, 0.0),
+            compressor: Compressor::new(rate, 0.0),
+            gain: Gain::new(rate),
             limiter: Limiter::new(rate),
             dry: Delay::new(delay, channels),
             clean_dry: Delay::new(delay, channels),
             wet: Mix::new(0.0),
             hp_mix: Mix::new(0.0),
             noise_mix: Mix::new(0.0),
+            eq_mix: Mix::new(0.0),
+            deess_mix: Mix::new(0.0),
+            level_mix: Mix::new(0.0),
             resting: false,
+            probe: Probe::new(rate),
         };
-        voice.set_targets();
-        voice.wet.value = voice.wet.target;
-        voice.hp_mix.value = voice.hp_mix.target;
-        voice.noise_mix.value = voice.noise_mix.target;
+        voice.configure();
+        for mix in voice.mixes() {
+            mix.value = mix.target;
+        }
         Some(voice)
+    }
+
+    fn mixes(&mut self) -> [&mut Mix; 6] {
+        [
+            &mut self.wet,
+            &mut self.hp_mix,
+            &mut self.noise_mix,
+            &mut self.eq_mix,
+            &mut self.deess_mix,
+            &mut self.level_mix,
+        ]
     }
 
     /// Retraso en cuadros entre lo que entra y lo que sale.
@@ -159,32 +190,57 @@ impl Voice {
         self.denoise.is_some()
     }
 
-    pub fn settings(&self) -> Settings {
-        self.settings
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Enciende o apaga los medidores (sin reservar memoria).
+    pub fn set_metering(&mut self, on: bool) {
+        self.probe.set_on(on);
+    }
+
+    pub fn is_metering(&self) -> bool {
+        self.probe.is_on()
+    }
+
+    /// Medidas nuevas, unas 30 veces por segundo mientras están encendidos.
+    pub fn meters(&mut self) -> Option<Meters> {
+        self.probe.take()
     }
 
     /// Ajustes nuevos, en vivo y sin reservar memoria.
-    pub fn apply(&mut self, settings: Settings) {
+    pub fn apply(&mut self, settings: &Settings) {
         let settings = settings.clamped();
         if settings == self.settings {
             return;
         }
-        if settings.cutoff_hz != self.settings.cutoff_hz {
-            self.high_pass
-                .set_cutoff(self.rate, settings.cutoff_hz as f32);
-        }
-        if settings.gate_db != self.settings.gate_db {
-            self.gate.set_threshold(-(settings.gate_db as f32));
-        }
         self.settings = settings;
-        self.set_targets();
+        self.configure();
     }
 
-    fn set_targets(&mut self) {
+    /// Pasa los ajustes a cada bloque (sin reservar memoria).
+    fn configure(&mut self) {
         let s = self.settings;
-        self.wet.target = if s.enabled { 1.0 } else { 0.0 };
-        self.hp_mix.target = if s.high_pass { 1.0 } else { 0.0 };
+        self.high_pass.set_cutoff(self.rate, s.cutoff_hz as f32);
+        self.gate.set_threshold(-(s.gate_db as f32));
+        self.gate
+            .set_times(s.gate_open_ms as f32, s.gate_close_ms as f32);
+        self.eq.set(&s.bands);
+        if let Some(d) = self.deesser.as_mut() {
+            d.set_amount(s.deess_amount as f32 / 100.0);
+        }
+        self.compressor.set_amount(s.level_amount as f32 / 100.0);
+        // Ganancia apagada = manual a 0 dB (llega suave).
+        let manual = if s.gain { s.gain_db as f32 / 10.0 } else { 0.0 };
+        self.gain
+            .set(s.gain && s.gain_auto, manual, -(s.gain_target as f32));
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        self.wet.target = on(s.enabled);
+        self.hp_mix.target = on(s.high_pass);
         self.noise_mix.target = s.noise as f32 / 100.0;
+        self.eq_mix.target = on(s.eq);
+        self.deess_mix.target = on(s.deess && self.deesser.is_some());
+        self.level_mix.target = on(s.level);
     }
 
     /// El flujo empezó de nuevo: se olvida el audio anterior.
@@ -199,6 +255,12 @@ impl Voice {
             d.reset();
         }
         self.gate.reset();
+        self.eq.reset();
+        if let Some(d) = self.deesser.as_mut() {
+            d.reset();
+        }
+        self.compressor.reset();
+        self.gain.reset();
         self.limiter.reset();
         self.clean_dry.reset();
     }
@@ -211,15 +273,20 @@ impl Voice {
         let mut clean = [0.0f32; MAX_CHANNELS];
         let mut input = [0.0f32; MAX_CHANNELS];
         let (dry, clean, input) = (&mut dry[..ch], &mut clean[..ch], &mut input[..ch]);
+        self.eq.tick();
+        let order = self.settings.order;
         for frame in samples.chunks_exact_mut(ch) {
             for (x, s) in input.iter_mut().zip(frame.iter()) {
                 *x = if s.is_finite() { *s } else { 0.0 };
             }
+            self.probe.add(Stat::Input, input);
             self.dry.push(input, dry);
             if self.wet.idle() {
                 // Apagado del todo: solo el retraso, sin gastar CPU.
                 frame.copy_from_slice(dry);
                 self.resting = true;
+                self.probe.add(Stat::Output, frame);
+                self.probe.frame_done();
                 continue;
             }
             if self.resting {
@@ -229,17 +296,14 @@ impl Voice {
             let wet = self.wet.step(self.fade);
 
             // Graves.
-            let hp = self.hp_mix.step(self.fade);
             frame.copy_from_slice(input);
-            if hp > 0.0 {
-                self.high_pass.process_frame(frame);
-                for (y, x) in frame.iter_mut().zip(input.iter()) {
-                    *y = *x + (*y - *x) * hp;
-                }
-            }
+            let fade = self.fade;
+            let hp = &mut self.high_pass;
+            blend(&mut self.hp_mix, fade, frame, |f| hp.process_frame(f));
 
             // Ruido: mezcla de lo limpio con lo de antes, alineados.
             self.clean_dry.push(frame, clean);
+            self.probe.add(Stat::NoiseIn, clean);
             let noise = self.noise_mix.step(self.fade);
             match self.denoise.as_mut() {
                 Some(d) if !self.noise_mix.idle() => {
@@ -250,18 +314,72 @@ impl Voice {
                 }
                 _ => frame.copy_from_slice(clean),
             }
+            self.probe.add(Stat::NoiseOut, frame);
 
-            // Puerta y limitador.
-            let gain = self.gate.gain(peak(frame), self.settings.gate);
-            for y in frame.iter_mut() {
-                *y *= gain;
+            // Los cuatro que se pueden reordenar.
+            for block in order {
+                match block {
+                    Block::Gate => {
+                        self.probe.add(Stat::GateIn, frame);
+                        let gain = self.gate.gain(peak(frame), self.settings.gate);
+                        frame.iter_mut().for_each(|y| *y *= gain);
+                        self.probe.add(Stat::GateOut, frame);
+                    }
+                    Block::Eq => {
+                        self.probe.spectrum(frame);
+                        let eq = &mut self.eq;
+                        blend(&mut self.eq_mix, fade, frame, |f| eq.process_frame(f));
+                    }
+                    Block::DeEsser => {
+                        if let Some(d) = self.deesser.as_mut() {
+                            self.probe.add(Stat::DeessIn, frame);
+                            blend(&mut self.deess_mix, fade, frame, |f| d.process(f));
+                            self.probe.add(Stat::DeessOut, frame);
+                        }
+                    }
+                    Block::Level => {
+                        self.probe.add(Stat::LevelIn, frame);
+                        let comp = &mut self.compressor;
+                        blend(&mut self.level_mix, fade, frame, |f| {
+                            let g = comp.gain(f);
+                            f.iter_mut().for_each(|y| *y *= g);
+                        });
+                        self.probe.add(Stat::LevelOut, frame);
+                    }
+                }
             }
+
+            // Ganancia final y limitador (siempre al final).
+            self.gain.process(frame);
+            self.probe.add(Stat::LimiterIn, frame);
             self.limiter.process(frame);
+            self.probe.add(Stat::LimiterOut, frame);
 
             // Interruptor general.
             for (y, d) in frame.iter_mut().zip(dry.iter()) {
                 *y = *d + (*y - *d) * wet;
             }
+            self.probe.add(Stat::Output, frame);
+            self.probe.frame_done();
+        }
+        self.probe.set_gain(self.gain.current_db());
+    }
+}
+
+/// Pasa `frame` por `process` mezclado con lo que entró según `mix`: así un
+/// bloque se enciende y se apaga sin clics. Quieto en cero, se salta.
+fn blend(mix: &mut Mix, fade: f32, frame: &mut [f32], process: impl FnOnce(&mut [f32])) {
+    if mix.idle() {
+        return;
+    }
+    let amount = mix.step(fade);
+    let mut before = [0.0f32; MAX_CHANNELS];
+    let before = &mut before[..frame.len()];
+    before.copy_from_slice(frame);
+    process(frame);
+    if amount < 1.0 {
+        for (y, x) in frame.iter_mut().zip(before.iter()) {
+            *y = *x + (*y - *x) * amount;
         }
     }
 }
@@ -335,15 +453,21 @@ mod tests {
         let blocks: Vec<&mut [f32]> = out.chunks_mut(480).collect();
         for (n, block) in blocks.into_iter().enumerate() {
             // Encender, apagar y cambiar todo mientras suena.
-            let s = Settings {
+            let mut s = Settings {
                 enabled: n % 20 < 10,
                 high_pass: n % 6 < 3,
                 cutoff_hz: if n % 8 < 4 { 80 } else { 400 },
                 noise: if n % 10 < 5 { 0 } else { 100 },
                 gate: n % 4 < 2,
-                gate_db: 50,
+                eq: n % 7 < 4,
+                deess: n % 5 < 2,
+                level: n % 9 < 5,
+                gain: n % 11 < 6,
+                gain_db: if n % 3 == 0 { 60 } else { -60 },
+                ..Settings::default()
             };
-            voice.apply(s);
+            s.bands[4].db = if n % 12 < 6 { 120 } else { -120 };
+            voice.apply(&s);
             voice.process(block);
         }
         // Sin saltos bruscos entre muestras: un seno de 300 Hz a 0,3 cambia
@@ -370,6 +494,54 @@ mod tests {
         let tail = &quiet[quiet.len() / 2..];
         let peak = tail.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
         assert!(peak < db_to_gain(-90.0), "{peak}");
+    }
+
+    #[test]
+    fn con_todo_neutro_es_transparente() {
+        let settings = Settings {
+            high_pass: false,
+            noise: 0,
+            ..Settings::default()
+        };
+        let mut voice = Voice::new(RATE, 2, settings).unwrap();
+        let input: Vec<f32> = sine(440.0, 0.2, 0.5)
+            .into_iter()
+            .flat_map(|s| [s, -s])
+            .collect();
+        let mut out = input.clone();
+        voice.process(&mut out);
+        let lat = voice.latency() * 2;
+        let worst = out[lat..]
+            .iter()
+            .zip(input.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(worst < 1e-5, "{worst}");
+    }
+
+    #[test]
+    fn el_orden_cambia_el_resultado() {
+        // Ecualizador +12 dB y luego la puerta, o al revés: una señal a
+        // -60 dB pasa la puerta (umbral -50) solo si el ecualizador va antes.
+        let mut settings = Settings {
+            high_pass: false,
+            noise: 0,
+            gate: true,
+            gate_db: 50,
+            eq: true,
+            ..Settings::default()
+        };
+        settings.bands[2].db = 120; // +12 dB a 400 Hz
+        let run = |order| {
+            let mut voice = Voice::new(RATE, 1, Settings { order, ..settings }).unwrap();
+            let mut out = sine(400.0, 1.0, db_to_gain(-60.0));
+            voice.process(&mut out);
+            let tail = &out[out.len() / 2..];
+            tail.iter().fold(0.0_f32, |p, s| p.max(s.abs()))
+        };
+        let eq_first = run([Block::Eq, Block::Gate, Block::DeEsser, Block::Level]);
+        let gate_first = run(Block::DEFAULT_ORDER);
+        assert!(eq_first > gate_first * 10.0, "{eq_first} vs {gate_first}");
     }
 
     #[test]

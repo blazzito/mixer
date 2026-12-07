@@ -6,10 +6,15 @@
 //! una clave en la que el ayudante dejó que los usuarios cambien valores; el
 //! efecto los lee en vivo y los acota.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use voz_dsp::ids;
+use voz_dsp::settings::{BANDS, Band, Block};
+use voz_dsp::{Settings, Shape};
 use windows_registry::LOCAL_MACHINE;
 
 const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
@@ -38,12 +43,12 @@ pub enum VozState {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VozView {
     pub state: VozState,
-    /// Supresión de ruido, 0-100 (para el resumen de la tarjeta).
-    pub noise: u32,
+    /// Sus ajustes si está instalado (para el resumen de la tarjeta).
+    pub settings: Option<VozSettings>,
 }
 
 /// Estado del efecto en el micrófono `endpoint_id`.
@@ -58,7 +63,7 @@ pub fn view(endpoint_id: &str) -> VozView {
             } else {
                 VozState::Off
             },
-            noise: s.noise,
+            settings: Some(VozSettings::from(&s)),
         },
         None => VozView {
             state: if setup_exe().is_some() {
@@ -66,7 +71,7 @@ pub fn view(endpoint_id: &str) -> VozView {
             } else {
                 VozState::Unavailable
             },
-            noise: 0,
+            settings: None,
         },
     }
 }
@@ -134,6 +139,422 @@ pub fn setup_exe() -> Option<PathBuf> {
     None
 }
 
+// --- Ajustes completos (panel) ---------------------------------------------------
+
+/// Tipo de banda, como lo ve la interfaz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeName {
+    Peak,
+    LowShelf,
+    HighShelf,
+    LowCut,
+    HighCut,
+}
+
+impl From<Shape> for ShapeName {
+    fn from(s: Shape) -> Self {
+        match s {
+            Shape::Peak => Self::Peak,
+            Shape::LowShelf => Self::LowShelf,
+            Shape::HighShelf => Self::HighShelf,
+            Shape::LowCut => Self::LowCut,
+            Shape::HighCut => Self::HighCut,
+        }
+    }
+}
+
+impl From<ShapeName> for Shape {
+    fn from(s: ShapeName) -> Self {
+        match s {
+            ShapeName::Peak => Self::Peak,
+            ShapeName::LowShelf => Self::LowShelf,
+            ShapeName::HighShelf => Self::HighShelf,
+            ShapeName::LowCut => Self::LowCut,
+            ShapeName::HighCut => Self::HighCut,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockName {
+    Gate,
+    Eq,
+    DeEsser,
+    Level,
+}
+
+impl From<Block> for BlockName {
+    fn from(b: Block) -> Self {
+        match b {
+            Block::Gate => Self::Gate,
+            Block::Eq => Self::Eq,
+            Block::DeEsser => Self::DeEsser,
+            Block::Level => Self::Level,
+        }
+    }
+}
+
+impl From<BlockName> for Block {
+    fn from(b: BlockName) -> Self {
+        match b {
+            BlockName::Gate => Self::Gate,
+            BlockName::Eq => Self::Eq,
+            BlockName::DeEsser => Self::DeEsser,
+            BlockName::Level => Self::Level,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BandView {
+    pub on: bool,
+    pub shape: ShapeName,
+    pub hz: u32,
+    /// Décimas de dB.
+    pub db: i32,
+    /// Centésimas.
+    pub q: u32,
+}
+
+impl From<&Band> for BandView {
+    fn from(b: &Band) -> Self {
+        Self {
+            on: b.on,
+            shape: b.shape.into(),
+            hz: b.hz,
+            db: b.db,
+            q: b.q,
+        }
+    }
+}
+
+impl From<&BandView> for Band {
+    fn from(b: &BandView) -> Self {
+        Self {
+            on: b.on,
+            shape: b.shape.into(),
+            hz: b.hz,
+            db: b.db,
+            q: b.q,
+        }
+    }
+}
+
+/// Como mucho tantos preajustes propios del ecualizador.
+pub const MAX_PRESETS: usize = 20;
+/// Largo máximo del nombre de un preajuste.
+pub const MAX_PRESET_NAME: usize = 24;
+
+/// Un preajuste propio del ecualizador (se guarda en la config de Mixer).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VozPreset {
+    pub name: String,
+    pub bands: Vec<BandView>,
+}
+
+/// Bandas que llegan de fuera, acotadas: exactamente 8 y cada valor en su
+/// rango. `None` si no son 8.
+pub fn clean_bands(bands: &[BandView]) -> Option<Vec<BandView>> {
+    if bands.len() != BANDS {
+        return None;
+    }
+    let mut s = Settings::default();
+    for (slot, b) in s.bands.iter_mut().zip(bands) {
+        *slot = Band::from(b);
+    }
+    Some(s.clamped().bands.iter().map(BandView::from).collect())
+}
+
+/// Todos los ajustes de "Mejorar voz" de un micrófono, para el panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VozSettings {
+    pub enabled: bool,
+    pub high_pass: bool,
+    pub cutoff_hz: u32,
+    pub noise: u32,
+    pub gate: bool,
+    pub gate_db: u32,
+    pub gate_open_ms: u32,
+    pub gate_close_ms: u32,
+    pub eq: bool,
+    pub bands: Vec<BandView>,
+    pub deess: bool,
+    pub deess_amount: u32,
+    pub level: bool,
+    pub level_amount: u32,
+    pub gain: bool,
+    pub gain_auto: bool,
+    pub gain_db: i32,
+    pub gain_target: u32,
+    pub order: Vec<BlockName>,
+}
+
+impl From<&Settings> for VozSettings {
+    fn from(s: &Settings) -> Self {
+        Self {
+            enabled: s.enabled,
+            high_pass: s.high_pass,
+            cutoff_hz: s.cutoff_hz,
+            noise: s.noise,
+            gate: s.gate,
+            gate_db: s.gate_db,
+            gate_open_ms: s.gate_open_ms,
+            gate_close_ms: s.gate_close_ms,
+            eq: s.eq,
+            bands: s
+                .bands
+                .iter()
+                .map(|b| BandView {
+                    on: b.on,
+                    shape: b.shape.into(),
+                    hz: b.hz,
+                    db: b.db,
+                    q: b.q,
+                })
+                .collect(),
+            deess: s.deess,
+            deess_amount: s.deess_amount,
+            level: s.level,
+            level_amount: s.level_amount,
+            gain: s.gain,
+            gain_auto: s.gain_auto,
+            gain_db: s.gain_db,
+            gain_target: s.gain_target,
+            order: s.order.iter().map(|b| (*b).into()).collect(),
+        }
+    }
+}
+
+impl TryFrom<&VozSettings> for Settings {
+    type Error = String;
+
+    /// Valida la forma (8 bandas, los 4 bloques una vez cada uno) y acota
+    /// los valores: lo que llega de la interfaz nunca se usa tal cual.
+    fn try_from(v: &VozSettings) -> Result<Self, String> {
+        let bands: [BandView; BANDS] = v
+            .bands
+            .clone()
+            .try_into()
+            .map_err(|_| format!("el ecualizador debe tener {BANDS} bandas"))?;
+        let order: [BlockName; 4] = v
+            .order
+            .clone()
+            .try_into()
+            .map_err(|_| "el orden debe tener 4 bloques".to_string())?;
+        let order = order.map(Block::from);
+        let unique = Block::DEFAULT_ORDER
+            .iter()
+            .all(|b| order.iter().filter(|o| *o == b).count() == 1);
+        if !unique {
+            return Err("el orden debe tener cada bloque una vez".into());
+        }
+        Ok(Settings {
+            enabled: v.enabled,
+            high_pass: v.high_pass,
+            cutoff_hz: v.cutoff_hz,
+            noise: v.noise,
+            gate: v.gate,
+            gate_db: v.gate_db,
+            gate_open_ms: v.gate_open_ms,
+            gate_close_ms: v.gate_close_ms,
+            eq: v.eq,
+            bands: bands.map(|b| Band {
+                on: b.on,
+                shape: b.shape.into(),
+                hz: b.hz,
+                db: b.db,
+                q: b.q,
+            }),
+            deess: v.deess,
+            deess_amount: v.deess_amount,
+            level: v.level,
+            level_amount: v.level_amount,
+            gain: v.gain,
+            gain_auto: v.gain_auto,
+            gain_db: v.gain_db,
+            gain_target: v.gain_target,
+            order,
+        }
+        .clamped())
+    }
+}
+
+/// Los ajustes del micrófono (si tiene el efecto).
+pub fn settings(endpoint_id: &str) -> Result<VozSettings, String> {
+    if !installed(endpoint_id) {
+        return Err("Mejorar voz no está instalado en este micrófono".into());
+    }
+    let key = settings_key(endpoint_id).ok_or("no se pudieron leer los ajustes")?;
+    Ok((&Settings::read(|name| key.get_u32(name).ok())).into())
+}
+
+/// Guarda los ajustes: solo escribe los valores que cambian (al arrastrar
+/// un deslizador llegan muchas veces por segundo). El efecto los toma en
+/// vivo.
+pub fn set_settings(endpoint_id: &str, new: &VozSettings) -> Result<(), String> {
+    let new = Settings::try_from(new)?;
+    if !installed(endpoint_id) {
+        return Err("Mejorar voz no está instalado en este micrófono".into());
+    }
+    let path = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
+    let key = LOCAL_MACHINE
+        .options()
+        .access(KEY_QUERY_VALUE | KEY_SET_VALUE)
+        .open(path)
+        .map_err(|e| format!("no se pudieron abrir los ajustes: {e}"))?;
+    let mut saved = BTreeMap::new();
+    Settings::read(|name| key.get_u32(name).ok()).write(|name, value| {
+        saved.insert(name.to_string(), value);
+    });
+    let mut failed = None;
+    new.write(|name, value| {
+        // También lo que falte en el registro (Settings::read lo rellenó
+        // con lo de siempre): se escribe si no está.
+        let stored = key.get_u32(name).ok();
+        if (saved.get(name) != Some(&value) || stored.is_none())
+            && let Err(e) = key.set_u32(name, value)
+        {
+            failed = Some(format!("no se pudo guardar {name}: {e}"));
+        }
+    });
+    failed.map_or(Ok(()), Err)
+}
+
+// --- Medidores ---------------------------------------------------------------
+//
+// Mientras el panel está abierto, Mixer escribe cada poco `Mirando` (la hora)
+// en la clave del micrófono. El efecto lo ve, crea la memoria compartida y
+// publica medidas ~30 veces por segundo; aquí se leen. Al cerrar el panel se
+// borra la hora y el efecto deja de medir en menos de un segundo.
+
+/// Medidas para el panel (lo que publica el efecto, ya acotado).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetersView {
+    pub input_db: f32,
+    pub output_db: f32,
+    pub noise_removed_db: f32,
+    pub gate_in_db: f32,
+    pub gate_db: f32,
+    pub deess_db: f32,
+    pub level_db: f32,
+    pub gain_db: f32,
+    pub limiter_db: f32,
+    /// dBFS en 64 bandas de 20 Hz a 20 kHz (escala logarítmica).
+    pub spectrum: Vec<f32>,
+}
+
+impl From<&voz_dsp::Meters> for MetersView {
+    fn from(m: &voz_dsp::Meters) -> Self {
+        Self {
+            input_db: m.input_db,
+            output_db: m.output_db,
+            noise_removed_db: m.noise_removed_db,
+            gate_in_db: m.gate_in_db,
+            gate_db: m.gate_db,
+            deess_db: m.deess_db,
+            level_db: m.level_db,
+            gain_db: m.gain_db,
+            limiter_db: m.limiter_db,
+            spectrum: m.spectrum.to_vec(),
+        }
+    }
+}
+
+struct Watch {
+    mic: String,
+    view: Option<crate::audio::voz_meters::MeterView>,
+    tried: Instant,
+    told: Instant,
+    serial: u32,
+    moved: Instant,
+}
+
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+/// Cada cuánto se renueva `Mirando` (el efecto lo da por bueno 5 s).
+const TELL_EVERY: Duration = Duration::from_secs(2);
+/// Cada cuánto se reintenta abrir la memoria si aún no existe.
+const RETRY_OPEN: Duration = Duration::from_millis(500);
+/// Sin medidas nuevas en este rato, el micrófono no está procesando audio.
+const STALE: Duration = Duration::from_millis(800);
+
+/// Le dice al efecto que Mixer mira (o que dejó de mirar, con 0).
+fn tell(endpoint_id: &str, at: u64) -> Result<(), String> {
+    let path = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
+    LOCAL_MACHINE
+        .options()
+        .access(KEY_SET_VALUE)
+        .open(path)
+        .and_then(|key| key.set_u64(ids::WATCHING_VALUE, at))
+        .map_err(|e| format!("no se pudo pedir los medidores: {e}"))
+}
+
+/// Las medidas de ahora del micrófono `endpoint_id`; `None` mientras no
+/// lleguen (el efecto aún no vio el aviso, o nadie está usando el micro).
+pub fn meters(endpoint_id: &str) -> Result<Option<MetersView>, String> {
+    let now = Instant::now();
+    let mut guard = WATCH.lock().map_err(|_| "medidores ocupados".to_string())?;
+    if guard.as_ref().is_none_or(|w| w.mic != endpoint_id) {
+        if let Some(old) = guard.take() {
+            let _ = tell(&old.mic, 0);
+        }
+        if !installed(endpoint_id) {
+            return Err("Mejorar voz no está instalado en este micrófono".into());
+        }
+        tell(endpoint_id, ids::now_secs())?;
+        *guard = Some(Watch {
+            mic: endpoint_id.to_string(),
+            view: None,
+            tried: now.checked_sub(RETRY_OPEN).unwrap_or(now),
+            told: now,
+            serial: 0,
+            moved: now,
+        });
+    }
+    let Some(watch) = guard.as_mut() else {
+        return Ok(None);
+    };
+    if now.duration_since(watch.told) >= TELL_EVERY {
+        watch.told = now;
+        tell(endpoint_id, ids::now_secs())?;
+    }
+    if watch.view.is_none() && now.duration_since(watch.tried) >= RETRY_OPEN {
+        watch.tried = now;
+        watch.view = ids::share_name(endpoint_id)
+            .and_then(|name| crate::audio::voz_meters::MeterView::open(&name));
+    }
+    let Some((serial, m)) = watch.view.as_ref().and_then(|v| v.read()) else {
+        return Ok(None);
+    };
+    if serial != watch.serial {
+        watch.serial = serial;
+        watch.moved = now;
+    }
+    if now.duration_since(watch.moved) > STALE {
+        return Ok(None);
+    }
+    Ok(Some(MetersView::from(&m)))
+}
+
+/// El panel se cerró: el efecto deja de medir.
+pub fn stop_meters() {
+    let old = WATCH.lock().ok().and_then(|mut g| g.take());
+    if let Some(old) = old {
+        let _ = tell(&old.mic, 0);
+    }
+}
+
+/// Argumentos del ayudante para quitar el efecto de ese micrófono.
+pub fn remove_args(endpoint_id: &str) -> Option<String> {
+    Some(format!("quitar {}", ids::mic_guid(endpoint_id)?))
+}
+
 /// Argumentos del ayudante para instalar en ese micrófono. Solo un GUID
 /// validado llega a la línea de órdenes.
 pub fn install_args(endpoint_id: &str) -> Option<String> {
@@ -152,6 +573,29 @@ mod tests {
         );
         assert_eq!(install_args("{0.0.1.00000000}.{x} & calc"), None);
         assert_eq!(install_args("\" & calc"), None);
+    }
+
+    #[test]
+    fn los_ajustes_van_y_vuelven_y_se_validan() {
+        let mut s = Settings::default();
+        s.bands[3].db = -45;
+        s.order = [Block::Level, Block::Eq, Block::Gate, Block::DeEsser];
+        let view = VozSettings::from(&s);
+        assert_eq!(Settings::try_from(&view).unwrap(), s);
+
+        let mut short = view.clone();
+        short.bands.pop();
+        assert!(Settings::try_from(&short).is_err());
+        let mut repeated = view.clone();
+        repeated.order = vec![BlockName::Gate; 4];
+        assert!(Settings::try_from(&repeated).is_err());
+        // Fuera de rango: se acota.
+        let mut wild = view;
+        wild.noise = 9_999;
+        wild.bands[0].hz = 0;
+        let fixed = Settings::try_from(&wild).unwrap();
+        assert_eq!(fixed.noise, 100);
+        assert_eq!(fixed.bands[0].hz, voz_dsp::settings::BAND_HZ.0);
     }
 
     #[test]

@@ -46,6 +46,13 @@ pub const NAMES: &[&str] = &[
     "set_dial_channel",
     "set_voz_enabled",
     "install_voz",
+    "get_voz_settings",
+    "set_voz_settings",
+    "remove_voz",
+    "get_voz_meters",
+    "stop_voz_meters",
+    "save_voz_preset",
+    "delete_voz_preset",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -202,42 +209,131 @@ pub async fn set_voz_enabled(engine: State<'_, EngineHandle>, enabled: bool) -> 
     call(engine, Request::SetVozEnabled { enabled }).await
 }
 
-/// "Mejorar voz": instalar el efecto en el micrófono predeterminado. Abre la
-/// ventana de permisos de Windows (lo único de Mixer que pide administrador)
-/// y espera al ayudante; después Mixer vuelve a mirar el micrófono.
+/// Micrófono predeterminado (id de Windows), para "Mejorar voz".
+async fn voz_mic(engine: &State<'_, EngineHandle>) -> Result<String, String> {
+    let target = call(engine.clone(), Request::VozInstallTarget).await?;
+    target
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "No hay ningún micrófono.".to_string())
+}
+
+/// "Mejorar voz": todos los ajustes del micrófono predeterminado (panel).
 #[tauri::command]
-pub async fn install_voz(engine: State<'_, EngineHandle>) -> Reply {
+pub async fn get_voz_settings(engine: State<'_, EngineHandle>) -> Reply {
+    let mic = voz_mic(&engine).await?;
+    let settings = crate::voz::settings(&mic)?;
+    serde_json::to_value(settings).map_err(|e| e.to_string())
+}
+
+/// "Mejorar voz": medidores del panel (`null` mientras no lleguen). Llamarlo
+/// es lo que le pide al efecto que mida; `stop_voz_meters` lo apaga.
+#[tauri::command]
+pub async fn get_voz_meters(engine: State<'_, EngineHandle>) -> Reply {
+    let mic = voz_mic(&engine).await?;
+    let meters = crate::voz::meters(&mic)?;
+    serde_json::to_value(meters).map_err(|e| e.to_string())
+}
+
+/// "Mejorar voz": guarda las bandas del ecualizador como preajuste propio
+/// (con el nombre de uno que ya existe, lo reemplaza).
+#[tauri::command]
+pub async fn save_voz_preset(
+    engine: State<'_, EngineHandle>,
+    name: String,
+    bands: Vec<crate::voz::BandView>,
+) -> Reply {
+    call(engine, Request::SaveVozPreset { name, bands }).await
+}
+
+/// "Mejorar voz": borra un preajuste propio.
+#[tauri::command]
+pub async fn delete_voz_preset(engine: State<'_, EngineHandle>, name: String) -> Reply {
+    call(engine, Request::DeleteVozPreset { name }).await
+}
+
+/// "Mejorar voz": el panel se cerró, el efecto deja de medir.
+#[tauri::command]
+pub fn stop_voz_meters() {
+    crate::voz::stop_meters();
+}
+
+/// "Mejorar voz": guarda los ajustes (Rust los valida y acota). El efecto
+/// los toma en vivo.
+#[tauri::command]
+pub async fn set_voz_settings(
+    engine: State<'_, EngineHandle>,
+    settings: crate::voz::VozSettings,
+) -> Reply {
+    let mic = voz_mic(&engine).await?;
+    crate::voz::set_settings(&mic, &settings).map_err(|e| {
+        crate::logs::warn(&format!("Mejorar voz: {e}"));
+        "No se pudieron guardar los ajustes de Mejorar voz.".to_string()
+    })?;
+    // La tarjeta de la columna muestra un resumen.
+    call(engine, Request::EmitMic).await
+}
+
+/// Qué hace el ayudante (con la ventana de permisos de Windows).
+#[derive(Clone, Copy)]
+enum SetupTask {
+    Install,
+    Remove,
+}
+
+/// Ejecuta el ayudante como administrador para el micrófono predeterminado y
+/// espera; después Mixer vuelve a mirar el micrófono.
+async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
     use crate::audio::elevate::{self, Elevated};
     use crate::voz;
 
     let requester = engine.requester();
-    let target = call(engine.clone(), Request::VozInstallTarget).await?;
-    let mic = target
-        .as_str()
-        .ok_or("No hay ningún micrófono.")?
-        .to_string();
+    let mic = voz_mic(&engine).await?;
     let exe = voz::setup_exe().ok_or("Falta el instalador de Mejorar voz.")?;
-    let args = voz::install_args(&mic).ok_or("Micrófono no válido.")?;
+    let args = match task {
+        SetupTask::Install => voz::install_args(&mic),
+        SetupTask::Remove => voz::remove_args(&mic),
+    }
+    .ok_or("Micrófono no válido.")?;
     let outcome = tauri::async_runtime::spawn_blocking(move || elevate::run(&exe, &args))
         .await
         .map_err(|_| "El instalador no respondió.".to_string())?;
     // Pase lo que pase, la tarjeta muestra el estado real.
     let _ = tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
+    let verb = match task {
+        SetupTask::Install => "instalar",
+        SetupTask::Remove => "quitar",
+    };
     match outcome {
         Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
-        Ok(Elevated::Cancelled) => Err("Instalación cancelada.".into()),
+        Ok(Elevated::Cancelled) => Err("Cancelado: no se cambió nada.".into()),
         Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => {
             Err("Windows no cargó Mejorar voz en este micrófono. Quedó como estaba.".into())
         }
         Ok(Elevated::Exited(code)) => {
-            crate::logs::warn(&format!("El instalador de Mejorar voz terminó con {code}"));
-            Err("No se pudo instalar Mejorar voz. Quedó como estaba.".into())
+            crate::logs::warn(&format!(
+                "Mejorar voz: el ayudante ({verb}) terminó con {code}"
+            ));
+            Err(format!("No se pudo {verb} Mejorar voz. Quedó como estaba."))
         }
         Err(e) => {
-            crate::logs::warn(&format!("Instalador de Mejorar voz: {e}"));
+            crate::logs::warn(&format!("Mejorar voz: {e}"));
             Err("No se pudo abrir el instalador de Mejorar voz.".into())
         }
     }
+}
+
+/// "Mejorar voz": instalar el efecto en el micrófono predeterminado. Abre la
+/// ventana de permisos de Windows (lo único de Mixer que pide administrador).
+#[tauri::command]
+pub async fn install_voz(engine: State<'_, EngineHandle>) -> Reply {
+    run_setup(engine, SetupTask::Install).await
+}
+
+/// "Mejorar voz": quitarlo del micrófono predeterminado (lo deja como estaba).
+#[tauri::command]
+pub async fn remove_voz(engine: State<'_, EngineHandle>) -> Reply {
+    run_setup(engine, SetupTask::Remove).await
 }
 
 /// Versión instalada, para mostrarla en la configuración.

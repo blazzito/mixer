@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::voz::{BandView, MAX_PRESET_NAME, MAX_PRESETS, VozPreset};
+
 pub const CONFIG_VERSION: u32 = 1;
 /// Versión de Mixer (la de Cargo.toml, igual que tauri.conf.json y package.json).
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,6 +80,9 @@ pub struct Config {
     /// Atajo de teclado del micrófono, o ninguno.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mic_hotkey: Option<MicHotkey>,
+    /// Preajustes propios del ecualizador de "Mejorar voz".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voz_presets: Vec<VozPreset>,
 }
 
 /// Qué hace el atajo del micrófono.
@@ -304,6 +309,7 @@ impl Default for Config {
             mic_hotkey: None,
             settings: Settings::default(),
             window: None,
+            voz_presets: Vec::new(),
         }
     }
 }
@@ -341,6 +347,9 @@ pub enum ConfigError {
     UnknownDevice(String),
     InvalidOrder,
     InvalidHotkey,
+    InvalidPresetName,
+    InvalidBands,
+    TooManyPresets,
     /// El archivo cargado no cumple las reglas (solo al leer de disco).
     InvalidFile(String),
     /// Windows no dejó hacer el cambio (el texto se muestra tal cual).
@@ -371,6 +380,12 @@ impl fmt::Display for ConfigError {
                 write!(f, "El dispositivo {:?} no está conectado.", short(id))
             }
             Self::InvalidHotkey => write!(f, "Esa tecla no sirve como atajo."),
+            Self::InvalidPresetName => write!(
+                f,
+                "El nombre del preajuste debe tener entre 1 y {MAX_PRESET_NAME} caracteres."
+            ),
+            Self::InvalidBands => write!(f, "El ecualizador debe tener 8 bandas."),
+            Self::TooManyPresets => write!(f, "Como máximo puede haber {MAX_PRESETS} preajustes."),
             Self::InvalidOrder => write!(
                 f,
                 "El nuevo orden no contiene exactamente los canales actuales."
@@ -406,6 +421,16 @@ pub fn check_name(name: &str) -> Result<String, ConfigError> {
     let len = name.chars().count();
     if len == 0 || len > MAX_CHANNEL_NAME || name.chars().any(char::is_control) {
         return Err(ConfigError::InvalidName);
+    }
+    Ok(name.to_owned())
+}
+
+/// Nombre de un preajuste de voz, sin espacios a los lados.
+pub fn check_preset_name(name: &str) -> Result<String, ConfigError> {
+    let name = name.trim();
+    let len = name.chars().count();
+    if len == 0 || len > MAX_PRESET_NAME || name.chars().any(char::is_control) {
+        return Err(ConfigError::InvalidPresetName);
     }
     Ok(name.to_owned())
 }
@@ -674,6 +699,29 @@ impl Config {
         Ok(())
     }
 
+    /// Guarda un preajuste propio del ecualizador; con el nombre de uno que
+    /// ya existe (sin mirar mayúsculas), lo reemplaza.
+    pub fn save_voz_preset(&mut self, name: &str, bands: &[BandView]) -> Result<(), ConfigError> {
+        let name = check_preset_name(name)?;
+        let bands = crate::voz::clean_bands(bands).ok_or(ConfigError::InvalidBands)?;
+        let key = name.to_lowercase();
+        if let Some(p) = self.voz_presets.iter_mut().find(|p| p.name.to_lowercase() == key) {
+            p.name = name;
+            p.bands = bands;
+            return Ok(());
+        }
+        if self.voz_presets.len() >= MAX_PRESETS {
+            return Err(ConfigError::TooManyPresets);
+        }
+        self.voz_presets.push(VozPreset { name, bands });
+        Ok(())
+    }
+
+    /// Borra un preajuste propio (si no existe, no pasa nada).
+    pub fn delete_voz_preset(&mut self, name: &str) {
+        self.voz_presets.retain(|p| p.name != name);
+    }
+
     /// Una tecla de volumen sobre el canal del dial, como hace Windows con su
     /// volumen: pasos de 2 %, subir o bajar quita el silencio. Devuelve el id
     /// del canal si cambió algo.
@@ -746,6 +794,16 @@ impl Config {
                 && !is_plausible_device_id(d)
             {
                 return Err(invalid("id de dispositivo no válido"));
+            }
+        }
+        if self.voz_presets.len() > MAX_PRESETS {
+            return Err(invalid("demasiados preajustes de voz"));
+        }
+        for p in &self.voz_presets {
+            if check_preset_name(&p.name)? != p.name
+                || crate::voz::clean_bands(&p.bands).as_ref() != Some(&p.bands)
+            {
+                return Err(invalid("preajuste de voz no válido"));
             }
         }
         for exe in &self.pending_release {
@@ -1444,5 +1502,42 @@ mod tests {
     fn errores_recortan_textos_largos() {
         let e = ConfigError::UnknownChannel("x".repeat(10_000)).to_string();
         assert!(e.chars().count() < 100);
+    }
+
+    fn flat_bands() -> Vec<BandView> {
+        let s = crate::voz::VozSettings::from(&voz_dsp::Settings::default());
+        s.bands
+    }
+
+    #[test]
+    fn preajustes_de_voz() {
+        let mut c = Config::default();
+        let mut bands = flat_bands();
+        bands[2].db = 9_999; // se acota a +15 dB
+        c.save_voz_preset("  Mi voz ", &bands).unwrap();
+        assert_eq!(c.voz_presets.len(), 1);
+        assert_eq!(c.voz_presets[0].name, "Mi voz");
+        assert_eq!(c.voz_presets[0].bands[2].db, 150);
+        c.validate().unwrap();
+        // Mismo nombre (sin mirar mayúsculas): reemplaza.
+        c.save_voz_preset("MI VOZ", &flat_bands()).unwrap();
+        assert_eq!(c.voz_presets.len(), 1);
+        assert_eq!(c.voz_presets[0].name, "MI VOZ");
+        // Malos: sin nombre, nombre largo, bandas de menos.
+        assert_eq!(c.save_voz_preset(" ", &bands), Err(ConfigError::InvalidPresetName));
+        assert_eq!(
+            c.save_voz_preset(&"x".repeat(25), &bands),
+            Err(ConfigError::InvalidPresetName)
+        );
+        assert_eq!(c.save_voz_preset("Corto", &bands[..3]), Err(ConfigError::InvalidBands));
+        for i in 1..MAX_PRESETS {
+            c.save_voz_preset(&format!("P{i}"), &bands).unwrap();
+        }
+        assert_eq!(c.save_voz_preset("Uno más", &bands), Err(ConfigError::TooManyPresets));
+        c.delete_voz_preset("P1");
+        assert_eq!(c.voz_presets.len(), MAX_PRESETS - 1);
+        // En disco, uno tocado a mano hace la config inválida.
+        c.voz_presets[0].bands[0].hz = 1;
+        assert!(c.validate().is_err());
     }
 }

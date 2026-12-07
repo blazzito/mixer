@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-voz-meters"
+description = "Enables the stop_voz_meters command without any pre-configured scope."
+commands.allow = ["stop_voz_meters"]
+
+[[permission]]
+identifier = "deny-stop-voz-meters"
+description = "Denies the stop_voz_meters command without any pre-configured scope."
+commands.deny = ["stop_voz_meters"]

@@ -36,6 +36,13 @@
     "allow-set-dial-channel",
     "allow-set-mic-hotkey",
     "allow-set-voz-enabled",
-    "allow-install-voz"
+    "allow-install-voz",
+    "allow-get-voz-settings",
+    "allow-set-voz-settings",
+    "allow-remove-voz",
+    "allow-get-voz-meters",
+    "allow-stop-voz-meters",
+    "allow-save-voz-preset",
+    "allow-delete-voz-preset"
   ]
 }

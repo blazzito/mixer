@@ -13,7 +13,8 @@
 //! - Los ajustes del registro se acotan antes de usarlos; en tiempo real se
 //!   leen de un atómico.
 //!
-//! Todo el `unsafe` del efecto está en este archivo y en `agg.rs` (la
+//! Todo el `unsafe` del efecto está en este archivo (la capa COM y la
+//! memoria compartida de los medidores, [`Section`]) y en `agg.rs` (la
 //! agregación COM), con su `// SAFETY:`.
 
 #![allow(non_snake_case)]
@@ -51,10 +52,142 @@ const CLSID_MIXER_VOZ: GUID = GUID::from_u128(0x52b6a394_98d5_4283_8d42_3d874799
 /// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: muestras en coma flotante.
 const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
+/// Memoria compartida con los medidores de un micrófono para Mixer: una
+/// página que el efecto escribe y Mixer solo puede leer. El protocolo (sin
+/// `unsafe`) está en `voz_dsp::meter::share`.
+///
+/// Permisos: el sistema y el servicio local (el motor de audio) todo; los
+/// usuarios con sesión abierta, solo leer. Se crea en el espacio global
+/// porque el motor de audio corre en la sesión 0 y Mixer en la del usuario.
+pub(crate) struct Section {
+    handle: HANDLE,
+    view: windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+    /// Solo un efecto escribe a la vez (puede haber dos en el mismo
+    /// micrófono, uno por flujo).
+    busy: std::sync::atomic::AtomicBool,
+}
+
+// SAFETY: el handle y la vista son del proceso, no del hilo; la vista se
+// usa solo a través de atómicos (`slots`).
+unsafe impl Send for Section {}
+// SAFETY: como arriba: todo acceso compartido es atómico.
+unsafe impl Sync for Section {}
+
+impl Section {
+    const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;0x0004;;;IU)";
+
+    /// Crea (o abre, si ya existe) la memoria. Fuera del tiempo real.
+    pub fn create(name: &str) -> Option<Self> {
+        use windows::Win32::Foundation::{CloseHandle, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
+        };
+        use windows::core::HSTRING;
+
+        let bytes = voz_dsp::meter::share::BYTES;
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: SDDL fijo y válido; `sd` recibe memoria que se libera abajo.
+        let made = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &HSTRING::from(Self::SDDL),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        };
+        if let Err(e) = made {
+            diag(&format!("medidores: permisos: {e}"));
+            return None;
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        // SAFETY: memoria del sistema (sin archivo), del tamaño pedido; los
+        // atributos y el nombre viven durante la llamada.
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                Some(&attributes),
+                PAGE_READWRITE,
+                0,
+                bytes as u32,
+                &HSTRING::from(name),
+            )
+        };
+        // SAFETY: `sd` lo reservó ConvertString…, se libera una vez.
+        let _ = unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+        let handle = match handle {
+            Ok(h) => h,
+            Err(e) => {
+                diag(&format!("medidores: crear {name}: {e}"));
+                return None;
+            }
+        };
+        // SAFETY: `handle` es una sección válida de al menos `bytes` bytes.
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, bytes) };
+        if view.Value.is_null() {
+            diag(&format!("medidores: ver {name}: {:?}", windows::core::Error::from_thread()));
+            // SAFETY: handle propio, cerrado una vez.
+            let _ = unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self {
+            handle,
+            view,
+            busy: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// La página como palabras atómicas.
+    pub fn slots(&self) -> &[std::sync::atomic::AtomicU32] {
+        // SAFETY: la vista mide al menos `LEN` palabras, está alineada a una
+        // página y vive tanto como `self`. AtomicU32 tiene la misma forma
+        // que u32 y todo acceso (también desde Mixer) es atómico.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.view.Value as *const std::sync::atomic::AtomicU32,
+                voz_dsp::meter::share::LEN,
+            )
+        }
+    }
+
+    /// Publica si nadie más lo está haciendo (nunca espera).
+    pub fn publish(&self, meters: &voz_dsp::Meters) {
+        use std::sync::atomic::Ordering;
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            voz_dsp::meter::share::write(self.slots(), meters);
+            self.busy.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for Section {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Memory::UnmapViewOfFile;
+        // SAFETY: vista y handle propios, liberados una vez; ya nadie usa
+        // `slots` (se está soltando el último dueño).
+        unsafe {
+            let _ = UnmapViewOfFile(self.view);
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
 /// Diagnóstico de las pruebas: anota en `%TEMP%\mixer-voz.log` del motor de
 /// audio (LocalService) lo que pide Windows. Nunca en tiempo real, salvo el
 /// primer APOProcess. Se quitará antes de publicar.
-fn diag(message: &str) {
+pub(crate) fn diag(message: &str) {
     use std::io::Write;
     let _ = catch_unwind(|| {
         let path = std::env::temp_dir().join("mixer-voz.log");
@@ -191,6 +324,8 @@ struct Locked {
     rate: f32,
     voice: Voice,
     live: Arc<Live>,
+    /// Versión de los ajustes que ya tiene `voice`.
+    seen: u64,
     logged: bool,
 }
 
@@ -416,6 +551,7 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             }
             // Sin `Initialize` (no debería pasar) valen los ajustes generales.
             let live = state.live.get_or_insert_with(|| Live::new(None)).clone();
+            let seen = live.version();
             let voice =
                 Voice::new(rate, channels, live.get()).ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
             live::mark_loaded(live.mic());
@@ -434,6 +570,7 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
                 rate,
                 voice,
                 live,
+                seen,
                 logged: false,
             });
             Ok(())
@@ -490,7 +627,13 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             if input.pBuffer == 0 || output.pBuffer == 0 || len == 0 {
                 return;
             }
-            locked.voice.apply(locked.live.get());
+            if let Some(settings) = locked.live.changed(&mut locked.seen) {
+                locked.voice.apply(&settings);
+            }
+            let watching = locked.live.watching();
+            if watching != locked.voice.is_metering() {
+                locked.voice.set_metering(watching);
+            }
             // SAFETY: los búferes de Windows tienen al menos `max_frames`
             // cuadros de `channels` muestras f32 (lo dijo en LockForProcess)
             // y `frames` está acotado a eso. Si son distintos no se pisan
@@ -506,6 +649,9 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
                 out.copy_from_slice(src);
             }
             locked.voice.process(out);
+            if let Some(meters) = locked.voice.meters() {
+                locked.live.publish(&meters);
+            }
         });
     }
 

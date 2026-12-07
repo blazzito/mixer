@@ -1,15 +1,19 @@
 <script lang="ts">
   // Tarjeta "Mejorar voz" de la columna Micrófono: interruptor del efecto en
-  // el micrófono predeterminado y un resumen. Si no está instalado, el
+  // el micrófono predeterminado y una etiqueta por cada mejora encendida. Si
+  // no está instalado, el
   // interruptor pide instalarlo (con confirmación: Windows pedirá permiso).
   import type { VozView } from "./api";
+  import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
+  import { vozBadges } from "./vozsummary";
 
   let { voz, color }: { voz: VozView; color: string } = $props();
 
   const installing = $derived(mixer.vozInstalling);
   const on = $derived(voz.state === "on");
   const disabled = $derived(installing || voz.state === "unavailable");
+  const badges = $derived(on && voz.settings && !installing ? vozBadges(voz.settings, mixer.data?.vozPresets) : []);
 
   const summary = $derived.by(() => {
     if (installing) return "Instalando…";
@@ -21,7 +25,7 @@
       case "off":
         return "Apagado";
       case "on":
-        return voz.noise > 0 ? `Quita ruido: ${voz.noise} %` : "Encendido";
+        return badges.length ? "" : "Sin mejoras activas";
     }
   });
 
@@ -40,7 +44,9 @@
   });
 </script>
 
-<label class="voz" class:on class:disabled style:--color={color} {title}>
+<div class="voz" class:on class:disabled style:--color={color}>
+<div class="top">
+<label class="main" {title}>
   <input
     type="checkbox"
     role="switch"
@@ -55,9 +61,30 @@
   />
   <span class="text">
     <span class="name">Mejorar voz</span>
-    <span class="summary" aria-live="polite">{summary}</span>
+    {#if summary}<span class="summary" aria-live="polite">{summary}</span>{/if}
   </span>
 </label>
+{#if voz.state === "on" || voz.state === "off"}
+  <button
+    type="button"
+    class="gear"
+    aria-label="Ajustes de Mejorar voz"
+    title="Ajustes de Mejorar voz"
+    disabled={installing}
+    onclick={() => (mixer.vozPanelOpen = true)}
+  >
+    <Icon name="gear" size={15} />
+  </button>
+{/if}
+</div>
+{#if badges.length}
+  <ul class="badges" aria-label="Mejoras encendidas">
+    {#each badges as b (b.text)}
+      <li title={b.title}>{b.text}</li>
+    {/each}
+  </ul>
+{/if}
+</div>
 
 <style>
   .voz {
@@ -68,7 +95,6 @@
     padding: 6px var(--space-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-control);
-    cursor: pointer;
     transition:
       border-color 120ms ease,
       background 120ms ease;
@@ -84,8 +110,75 @@
   }
 
   .voz.disabled {
-    cursor: default;
     opacity: 0.6;
+  }
+
+  .voz {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .badges li {
+    padding: 1px 7px;
+    border: 1px solid color-mix(in srgb, var(--meter) 35%, transparent);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--meter) 10%, transparent);
+    color: color-mix(in srgb, var(--meter) var(--accent-text-mix), #000);
+    font-size: 10.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .disabled .main {
+    cursor: default;
+  }
+
+  .gear {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .gear:hover:not(:disabled) {
+    background: var(--overlay-1);
+    color: var(--text);
+  }
+
+  .gear:focus-visible {
+    outline: 2px solid var(--color);
+    outline-offset: 2px;
   }
 
   .text {

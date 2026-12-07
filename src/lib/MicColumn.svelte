@@ -9,6 +9,7 @@
   import { mixer } from "./mixer.svelte";
   import VozCard from "./VozCard.svelte";
   import VozInstallDialog from "./VozInstallDialog.svelte";
+  import VozPanel from "./VozPanel.svelte";
 
   const MIC_COLOR = "#e879f9";
 
@@ -42,6 +43,12 @@
 {#if mic && mixer.confirmingVozInstall}
   <VozInstallDialog
     micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? "este micrófono"}
+  />
+{/if}
+
+{#if mic && mixer.vozPanelOpen}
+  <VozPanel
+    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? "Micrófono"}
   />
 {/if}
 

@@ -18,6 +18,7 @@ import {
   type MicState,
   type MixerState,
   type Settings,
+  type VozBand,
 } from "./api";
 import { CHANNEL_ICONS } from "./icons";
 
@@ -149,6 +150,17 @@ class Mixer {
    * ya usa esa combinación) para mostrarlo junto al atajo. */
   async setMicHotkey(hotkey: MicHotkey | null): Promise<void> {
     await this.#serial(() => api.setMicHotkey(hotkey));
+    await this.#loadState();
+  }
+
+  /** Guarda un preajuste propio del ecualizador de "Mejorar voz". */
+  async saveVozPreset(name: string, bands: VozBand[]): Promise<void> {
+    await this.#serial(() => api.saveVozPreset(name, bands));
+    await this.#loadState();
+  }
+
+  async deleteVozPreset(name: string): Promise<void> {
+    await this.#serial(() => api.deleteVozPreset(name));
     await this.#loadState();
   }
 
@@ -295,6 +307,29 @@ class Mixer {
     if (voz.state !== "on" && voz.state !== "off") return;
     voz.state = voz.state === "on" ? "off" : "on";
     this.#send("mic:voz", () => api.setVozEnabled(this.data?.mic.voz?.state === "on"));
+  }
+
+  /** Panel de "Mejorar voz" abierto (tuerca de la tarjeta). */
+  vozPanelOpen = $state(false);
+  /** Modo Avanzado del panel (se recuerda mientras Mixer está abierto). */
+  vozAdvanced = $state(false);
+  /** Quitando "Mejorar voz" del micrófono. */
+  vozRemoving = $state(false);
+
+  /** Quita "Mejorar voz" del micrófono (Windows pide permiso). Devuelve si
+   * se quitó. */
+  async removeVoz(): Promise<boolean> {
+    if (this.vozRemoving || this.vozInstalling) return false;
+    this.vozRemoving = true;
+    try {
+      await api.removeVoz();
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    } finally {
+      this.vozRemoving = false;
+    }
   }
 
   async installVoz(): Promise<void> {
@@ -482,6 +517,12 @@ class Mixer {
         this.icons[exe] = icon;
       })
       .catch(() => this.#iconsRequested.delete(exe));
+  }
+
+  /** Muestra un error de una acción hecha fuera del almacén (p. ej. el
+   * panel de "Mejorar voz"). */
+  showError(e: unknown): void {
+    this.#fail(e);
   }
 
   dismissError(): void {

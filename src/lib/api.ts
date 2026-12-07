@@ -81,8 +81,76 @@ export type VozState = "unavailable" | "notInstalled" | "on" | "off";
 
 export interface VozView {
   state: VozState;
+  /** Sus ajustes si está instalado (para el resumen de la tarjeta). */
+  settings: VozSettings | null;
+}
+
+/** Tipo de banda del ecualizador. */
+export type BandShape = "peak" | "lowShelf" | "highShelf" | "lowCut" | "highCut";
+
+export interface VozBand {
+  on: boolean;
+  shape: BandShape;
+  hz: number;
+  /** Décimas de dB. */
+  db: number;
+  /** Centésimas. */
+  q: number;
+}
+
+/** Preajuste propio del ecualizador. */
+export interface VozPreset {
+  name: string;
+  bands: VozBand[];
+}
+
+/** Medidores de "Mejorar voz" (lo que publica el efecto ~30 veces por segundo). */
+export interface VozMeters {
+  /** Lo que entra y sale (dBFS). */
+  inputDb: number;
+  outputDb: number;
+  /** Cuánto baja cada bloque (dB, 0 o más). */
+  noiseRemovedDb: number;
+  /** Lo que le llega a la puerta (dBFS). */
+  gateInDb: number;
+  gateDb: number;
+  deessDb: number;
+  levelDb: number;
+  /** Ganancia aplicada (dB, con signo). */
+  gainDb: number;
+  limiterDb: number;
+  /** dBFS en 64 bandas de 20 Hz a 20 kHz (escala logarítmica). */
+  spectrum: number[];
+}
+
+/** Bloques que se pueden reordenar. */
+export type VozBlock = "gate" | "eq" | "deEsser" | "level";
+
+/** Todos los ajustes de "Mejorar voz" de un micrófono (Rust los acota). */
+export interface VozSettings {
+  enabled: boolean;
+  highPass: boolean;
+  cutoffHz: number;
   /** Supresión de ruido, 0-100. */
   noise: number;
+  gate: boolean;
+  /** Umbral en dB bajo cero (50 = -50 dBFS). */
+  gateDb: number;
+  gateOpenMs: number;
+  gateCloseMs: number;
+  eq: boolean;
+  bands: VozBand[];
+  deess: boolean;
+  deessAmount: number;
+  level: boolean;
+  levelAmount: number;
+  gain: boolean;
+  gainAuto: boolean;
+  /** Ganancia manual, décimas de dB. */
+  gainDb: number;
+  /** Objetivo de la automática, dB bajo cero. */
+  gainTarget: number;
+  order: VozBlock[];
 }
 
 /** Micrófono predeterminado de Windows (columna Micrófono). */
@@ -118,6 +186,8 @@ export interface MixerState {
   /** Atajo del micrófono, si está registrado. */
   micHotkey: MicHotkey | null;
   mic: MicState;
+  /** Preajustes propios del ecualizador de "Mejorar voz". */
+  vozPresets: VozPreset[];
   warnings: string[];
 }
 
@@ -225,6 +295,15 @@ export const api = {
   /** "Mejorar voz": instalar en el micrófono predeterminado (pide permiso
    * de administrador a Windows; tarda unos segundos). */
   installVoz: () => invoke("install_voz"),
+  getVozSettings: () => invoke<VozSettings>("get_voz_settings"),
+  setVozSettings: (settings: VozSettings) => invoke("set_voz_settings", { settings }),
+  /** Quitar "Mejorar voz" del micrófono (pide permiso de administrador). */
+  removeVoz: () => invoke("remove_voz"),
+  /** null mientras no lleguen (nadie usa el micrófono, o el efecto aún no vio el aviso). */
+  getVozMeters: () => invoke<VozMeters | null>("get_voz_meters"),
+  stopVozMeters: () => invoke("stop_voz_meters"),
+  saveVozPreset: (name: string, bands: VozBand[]) => invoke("save_voz_preset", { name, bands }),
+  deleteVozPreset: (name: string) => invoke("delete_voz_preset", { name }),
   /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */
   setDialChannel: (id: string | null) => invoke("set_dial_channel", { id }),
   /** Atajo del micrófono; null = ninguno. */

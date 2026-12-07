@@ -120,6 +120,13 @@ pub fn run() -> Result<(), String> {
             commands::mini_close,
             commands::set_voz_enabled,
             commands::install_voz,
+            commands::get_voz_settings,
+            commands::set_voz_settings,
+            commands::remove_voz,
+            commands::get_voz_meters,
+            commands::stop_voz_meters,
+            commands::save_voz_preset,
+            commands::delete_voz_preset,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;

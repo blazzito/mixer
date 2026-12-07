@@ -20,6 +20,7 @@ pub mod policy;
 pub mod process;
 pub mod sessions;
 pub mod volume_keys;
+pub mod voz_meters;
 
 pub use com::ComThread;
 pub use error::AudioError;

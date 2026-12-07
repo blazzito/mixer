@@ -13,61 +13,26 @@
 #[cfg(feature = "cadena")]
 pub mod denoise;
 pub mod dynamics;
+pub mod eq;
+pub mod filter;
 pub mod ids;
+pub mod meter;
 pub mod settings;
 #[cfg(feature = "cadena")]
 pub mod voice;
 
+pub use meter::Meters;
 pub use settings::Settings;
 #[cfg(feature = "cadena")]
 pub use voice::Voice;
 
-/// Coeficientes de un filtro de segundo orden (biquad), ya normalizados.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Coeffs {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-}
-
-impl Coeffs {
-    /// Paso alto de Butterworth (Q = 0,707) según el "Audio EQ Cookbook"
-    /// (R. Bristow-Johnson). `None` si los parámetros no tienen sentido.
-    pub fn high_pass(rate: f32, cutoff: f32) -> Option<Self> {
-        let valid = rate.is_finite()
-            && cutoff.is_finite()
-            && (8_000.0..=768_000.0).contains(&rate)
-            && cutoff > 0.0
-            && cutoff < rate * 0.45;
-        if !valid {
-            return None;
-        }
-        let w0 = 2.0 * std::f64::consts::PI * f64::from(cutoff) / f64::from(rate);
-        let (sin, cos) = w0.sin_cos();
-        let alpha = sin / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
-        let a0 = 1.0 + alpha;
-        Some(Self {
-            b0: ((1.0 + cos) / 2.0 / a0) as f32,
-            b1: (-(1.0 + cos) / a0) as f32,
-            b2: ((1.0 + cos) / 2.0 / a0) as f32,
-            a1: (-2.0 * cos / a0) as f32,
-            a2: ((1.0 - alpha) / a0) as f32,
-        })
-    }
-}
-
-/// Por debajo de esto el estado del filtro se pone a cero: evita números
-/// "denormales", que en algunas CPU hacen el cálculo muchísimo más lento.
-const DENORMAL: f32 = 1.0e-20;
+pub use filter::{Coeffs, Shape};
 
 /// Filtro paso alto para audio intercalado (L R L R…), con su estado por canal.
 #[derive(Debug, Clone)]
 pub struct HighPass {
     coeffs: Coeffs,
-    /// Estado de cada canal (forma directa II transpuesta).
-    state: Vec<[f32; 2]>,
+    state: Vec<filter::State>,
 }
 
 impl HighPass {
@@ -79,7 +44,7 @@ impl HighPass {
         }
         Some(Self {
             coeffs: Coeffs::high_pass(rate, cutoff)?,
-            state: vec![[0.0; 2]; channels],
+            state: vec![filter::State::default(); channels],
         })
     }
 
@@ -89,7 +54,7 @@ impl HighPass {
 
     /// Olvida lo anterior (el flujo de audio empezó de nuevo).
     pub fn reset(&mut self) {
-        self.state.fill([0.0; 2]);
+        self.state.iter_mut().for_each(filter::State::reset);
     }
 
     /// Cambia el corte sin reservar memoria. Si no es válido, se queda el de
@@ -111,19 +76,8 @@ impl HighPass {
 
     /// Un cuadro (una muestra por canal) en el sitio.
     pub fn process_frame(&mut self, frame: &mut [f32]) {
-        let Coeffs { b0, b1, b2, a1, a2 } = self.coeffs;
-        for (sample, [z1, z2]) in frame.iter_mut().zip(self.state.iter_mut()) {
-            let x = if sample.is_finite() { *sample } else { 0.0 };
-            let y = b0 * x + *z1;
-            *z1 = b1 * x - a1 * y + *z2;
-            *z2 = b2 * x - a2 * y;
-            if z1.abs() < DENORMAL {
-                *z1 = 0.0;
-            }
-            if z2.abs() < DENORMAL {
-                *z2 = 0.0;
-            }
-            *sample = y;
+        for (sample, state) in frame.iter_mut().zip(self.state.iter_mut()) {
+            *sample = state.tick(&self.coeffs, *sample);
         }
     }
 }

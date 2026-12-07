@@ -204,6 +204,14 @@ pub enum Request {
     EmitMic,
     /// Vuelve a mandar el estado del Maestro (la bandeja, al crearse).
     EmitMaster,
+    /// Guarda un preajuste propio del ecualizador de "Mejorar voz".
+    SaveVozPreset {
+        name: String,
+        bands: Vec<crate::voz::BandView>,
+    },
+    DeleteVozPreset {
+        name: String,
+    },
     /// Canal que mueven las teclas de volumen (el dial), o ninguno.
     SetDialChannel {
         id: Option<String>,
@@ -385,6 +393,8 @@ struct StateView<'a> {
     /// `false` si Windows no deja cambiar la salida por app (solo volúmenes).
     policy_available: bool,
     mic: MicView<'a>,
+    /// Preajustes propios del ecualizador de "Mejorar voz".
+    voz_presets: &'a [crate::voz::VozPreset],
     warnings: &'a [String],
 }
 
@@ -983,6 +993,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 }
             }
             Request::ReorderChannels { ids } => self.config.reorder_channels(&ids)?,
+            Request::SaveVozPreset { name, bands } => self.config.save_voz_preset(&name, &bands)?,
+            Request::DeleteVozPreset { name } => self.config.delete_voz_preset(&name),
             Request::SetLevelsEnabled { enabled } => {
                 // Al apagarlos, un último envío en cero: los medidores no se
                 // quedan con el nivel de antes ni animando con la ventana oculta.
@@ -1969,6 +1981,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             ),
             policy_available: self.policy.is_some(),
             mic: self.mic_view(),
+            voz_presets: &self.config.voz_presets,
             warnings: &self.warnings,
         };
         serde_json::to_value(view).unwrap_or(Value::Null)

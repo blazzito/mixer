@@ -24,6 +24,37 @@ pub const NOISE_VALUE: &str = "Ruido";
 pub const GATE_VALUE: &str = "Puerta";
 /// Umbral de la puerta en dB bajo cero (50 = -50 dBFS).
 pub const GATE_DB_VALUE: &str = "PuertaDb";
+pub const GATE_OPEN_VALUE: &str = "PuertaAbreMs";
+pub const GATE_CLOSE_VALUE: &str = "PuertaCierraMs";
+pub const EQ_VALUE: &str = "Ecualizador";
+pub const DEESS_VALUE: &str = "DeEsser";
+pub const DEESS_AMOUNT_VALUE: &str = "DeEsserCantidad";
+pub const LEVEL_VALUE: &str = "Nivelar";
+pub const LEVEL_AMOUNT_VALUE: &str = "NivelarCantidad";
+pub const GAIN_VALUE: &str = "Ganancia";
+/// 0 = manual, 1 = automática.
+pub const GAIN_AUTO_VALUE: &str = "GananciaAuto";
+/// Ganancia manual en décimas de dB, con signo (DWORD como i32).
+pub const GAIN_DB_VALUE: &str = "GananciaDb";
+/// Nivel objetivo de la automática, en dB bajo cero.
+pub const GAIN_TARGET_VALUE: &str = "GananciaObjetivo";
+/// Orden de la puerta, el ecualizador, el de-esser y el compresor: un
+/// dígito por bloque (1234 = ese orden).
+pub const ORDER_VALUE: &str = "Orden";
+
+/// Campos de cada banda del ecualizador.
+pub const BAND_ON: &str = "On";
+pub const BAND_SHAPE: &str = "Tipo";
+pub const BAND_HZ: &str = "Hz";
+/// En décimas de dB, con signo (DWORD como i32).
+pub const BAND_DB: &str = "Db";
+/// En centésimas.
+pub const BAND_Q: &str = "Q";
+
+/// Nombre del valor de un campo de la banda `n` (1-8): `Eq3Hz`.
+pub fn band_value(n: usize, field: &str) -> String {
+    format!("Eq{n}{field}")
+}
 /// QWORD que escribe el efecto al prepararse en un micrófono: segundos
 /// desde 1970. Así se sabe que Windows lo está usando en ese micrófono.
 pub const LOADED_VALUE: &str = "Cargado";
@@ -49,6 +80,18 @@ pub fn mic_guid(id: &str) -> Option<String> {
             .zip(sizes)
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
     ok.then(|| guid.to_ascii_lowercase())
+}
+
+/// QWORD que escribe Mixer mientras tiene el panel abierto (segundos desde
+/// 1970): el efecto solo calcula y publica medidores si es reciente.
+pub const WATCHING_VALUE: &str = "Mirando";
+/// Cuánto dura un [`WATCHING_VALUE`]; Mixer lo renueva antes.
+pub const WATCHING_SECS: u64 = 5;
+
+/// Nombre de la memoria compartida con los medidores de un micrófono (la
+/// crea el efecto, en el espacio global porque corre en otra sesión).
+pub fn share_name(id: &str) -> Option<String> {
+    Some(format!(r"Global\MixerVoz-{}", mic_guid(id)?))
 }
 
 /// Clave de los ajustes de un micrófono, en HKLM.

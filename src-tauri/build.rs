@@ -38,6 +38,13 @@ fn main() {
         "mini_close",
         "set_voz_enabled",
         "install_voz",
+        "get_voz_settings",
+        "set_voz_settings",
+        "remove_voz",
+        "get_voz_meters",
+        "stop_voz_meters",
+        "save_voz_preset",
+        "delete_voz_preset",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

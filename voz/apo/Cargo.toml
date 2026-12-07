@@ -21,5 +21,10 @@ features = [
     "Win32_Media_Audio",                  # WAVEFORMATEX (lo usa IAudioMediaType)
     "Win32_Media_Audio_Apo",              # IAudioProcessingObject y compañía
     "Win32_System_Com",                   # IClassFactory, CoTaskMemAlloc
+    "Win32_System_Memory",                # memoria compartida de los medidores
+    "Win32_Security",                     # sus permisos
+    "Win32_Security_Authorization",
     "Win32_UI_Shell_PropertiesSystem",    # IPropertyStore (APOInitSystemEffects2)
+    "Win32_System_Com_StructuredStorage", # PROPVARIANT (IPropertyStore::GetValue)
+    "Win32_System_Variant",
 ]
