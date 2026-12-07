@@ -20,6 +20,7 @@ pub mod osd;
 pub mod state;
 pub mod tray;
 pub mod updater;
+pub mod voz;
 
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -117,6 +118,8 @@ pub fn run() -> Result<(), String> {
             commands::mini_ready,
             commands::mini_open_main,
             commands::mini_close,
+            commands::set_voz_enabled,
+            commands::install_voz,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;

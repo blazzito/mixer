@@ -75,6 +75,16 @@ export interface MicApp {
   name: string;
 }
 
+/** "Mejorar voz" en un micrófono: falta el instalador, no está instalado,
+ * encendido o apagado. */
+export type VozState = "unavailable" | "notInstalled" | "on" | "off";
+
+export interface VozView {
+  state: VozState;
+  /** Supresión de ruido, 0-100. */
+  noise: number;
+}
+
 /** Micrófono predeterminado de Windows (columna Micrófono). */
 export interface MicState {
   devices: Device[];
@@ -90,6 +100,8 @@ export interface MicState {
    * Windows lo negó (privacidad), no se pudo abrir, o es Bluetooth. */
   meterNote: "privacy" | "unavailable" | "bluetooth" | null;
   apps: MicApp[];
+  /** "Mejorar voz" en este micrófono; null sin micrófono. */
+  voz: VozView | null;
 }
 
 export interface MixerState {
@@ -208,6 +220,11 @@ export const api = {
   setMicVolume: (volume: number) => invoke("set_mic_volume", { volume }),
   setMicMute: (muted: boolean) => invoke("set_mic_mute", { muted }),
   setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),
+  /** "Mejorar voz": encender o apagar (ya instalado). */
+  setVozEnabled: (enabled: boolean) => invoke("set_voz_enabled", { enabled }),
+  /** "Mejorar voz": instalar en el micrófono predeterminado (pide permiso
+   * de administrador a Windows; tarda unos segundos). */
+  installVoz: () => invoke("install_voz"),
   /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */
   setDialChannel: (id: string | null) => invoke("set_dial_channel", { id }),
   /** Atajo del micrófono; null = ninguno. */

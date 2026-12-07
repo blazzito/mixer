@@ -10,6 +10,7 @@ pub mod beep;
 mod com;
 pub mod device_policy;
 pub mod devices;
+pub mod elevate;
 pub mod endpoint;
 mod error;
 pub mod icons;

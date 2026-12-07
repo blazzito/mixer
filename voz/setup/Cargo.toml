@@ -17,6 +17,8 @@ features = [
     "Win32_Media_Audio",        # abrir el micrófono para comprobar
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", # PROPVARIANT (IMMDevice::Activate)
+    "Win32_Security",           # permisos de la clave de ajustes
+    "Win32_Security_Authorization",
     "Win32_System_Services",    # reiniciar el audio de Windows
     "Win32_System_Variant",     # lo pide IMMDevice::Activate
 ]

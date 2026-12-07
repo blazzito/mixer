@@ -280,6 +280,36 @@ class Mixer {
     this.#send("mic:listen", () => api.setMicListen(this.data?.mic.listen ?? mic.listen));
   }
 
+  /** Pidió instalar "Mejorar voz": se muestra la confirmación. */
+  confirmingVozInstall = $state(false);
+  /** El instalador de "Mejorar voz" está trabajando. */
+  vozInstalling = $state(false);
+
+  toggleVoz(): void {
+    const voz = this.data?.mic.voz;
+    if (!voz || this.vozInstalling) return;
+    if (voz.state === "notInstalled") {
+      this.confirmingVozInstall = true;
+      return;
+    }
+    if (voz.state !== "on" && voz.state !== "off") return;
+    voz.state = voz.state === "on" ? "off" : "on";
+    this.#send("mic:voz", () => api.setVozEnabled(this.data?.mic.voz?.state === "on"));
+  }
+
+  async installVoz(): Promise<void> {
+    this.confirmingVozInstall = false;
+    if (this.vozInstalling) return;
+    this.vozInstalling = true;
+    try {
+      await api.installVoz();
+    } catch (e) {
+      this.#fail(e);
+    } finally {
+      this.vozInstalling = false;
+    }
+  }
+
   setMicDevice(deviceId: string): void {
     const mic = this.data?.mic;
     if (!mic || mic.defaultDeviceId === deviceId) return;
@@ -573,6 +603,7 @@ class Mixer {
     if (this.#slots.has("mic:mute")) mic.muted = current.muted;
     if (this.#slots.has("mic:listen")) mic.listen = current.listen;
     if (this.#slots.has("mic:device")) mic.defaultDeviceId = current.defaultDeviceId;
+    if (this.#slots.has("mic:voz") && mic.voz && current.voz) mic.voz.state = current.voz.state;
     return mic;
   }
 

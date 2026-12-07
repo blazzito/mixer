@@ -5,10 +5,15 @@
 //!   para que ningún otro programa pueda reemplazarla);
 //! - el registro del efecto en `HKLM\SOFTWARE\Classes` (CLSID y
 //!   `AudioEngine\AudioProcessingObjects`);
-//! - tres valores en `FxProperties` del micrófono elegido, con copia de lo
+//! - unos valores en `FxProperties` del micrófono elegido, con copia de lo
 //!   que había en `HKLM\SOFTWARE\Mixer\Voz\Respaldo` para dejarlo igual al
 //!   quitarlo;
-//! - `HKLM\SOFTWARE\Mixer\Voz` (ajustes del efecto).
+//! - solo si Windows no carga el efecto sin ello: la mejora elegida en
+//!   "Mejoras de audio" (Voice Clarity), que reemplaza los efectos del
+//!   micrófono, y el valor que los apaga. También con copia.
+//! - `HKLM\SOFTWARE\Mixer\Voz\Micros\{guid}` (ajustes de cada micrófono).
+//!   Los usuarios del equipo pueden cambiar sus valores, para que Mixer los
+//!   ajuste sin pedir administrador; el efecto los acota al leerlos.
 //!
 //! Después reinicia el servicio de audio de Windows para que lo cargue.
 //!
@@ -20,7 +25,7 @@
 //! mixer-voz-setup probar <micrófono>
 //! mixer-voz-setup quitar <micrófono>
 //! mixer-voz-setup quitar-todo
-//! mixer-voz-setup corte <Hz>
+//! mixer-voz-setup ajuste <micrófono> <nombre> <valor>
 //! ```
 
 #![deny(unsafe_code)]
@@ -28,10 +33,10 @@
 mod sys;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
-use voz_dsp::ids;
+use voz_dsp::{Settings, ids};
 use windows_registry::{Key, LOCAL_MACHINE};
 
 const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
@@ -48,6 +53,14 @@ const FX_PREMIX: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1";
 const FX_COMPOSITE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13";
 /// PKEY_SFX_ProcessingModes_Supported_For_Streaming.
 const SFX_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
+/// PKEY_AudioEndpoint_Disable_SysFx: 1 = efectos apagados ("Mejoras de
+/// audio: Desactivado" en algunos micrófonos).
+const DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+/// En `Properties`: la mejora elegida en "Mejoras de audio" (sin documentar).
+/// Con Voice Clarity, Windows usa su procesamiento y no carga el nuestro.
+const ENHANCEMENT: &str = "{c876062a-a276-4ed6-b15b-3962e69007f8},2";
+/// Su estado (sin documentar); Windows lo vuelve a crear solo.
+const ENHANCEMENT_STATE: &str = "{c876062a-a276-4ed6-b15b-3962e69007f8},3";
 /// AUDIO_SIGNALPROCESSINGMODE_DEFAULT. Sin "raw": quien pide el micro en
 /// crudo lo recibe sin efectos, como debe ser.
 const MODE_DEFAULT: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
@@ -62,10 +75,18 @@ const DLL_BUILT: &str = "mixer_voz.dll";
 
 type Res<T> = Result<T, String>;
 
+/// Windows no cargó el efecto (se dejó todo como estaba). Mixer lo
+/// distingue de los demás errores por el código de salida 2.
+const NOT_LOADED: &str = "Windows no cargó Mixer Voz en este micrófono; quedó como estaba.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e == NOT_LOADED => {
+            eprintln!("✘ {e}");
+            ExitCode::from(2)
+        }
         Err(e) => {
             eprintln!("Error: {e}");
             ExitCode::FAILURE
@@ -81,7 +102,7 @@ fn run(args: &[String]) -> Res<()> {
         ["probar", mic] => probe_command(&endpoint_guid(mic)?),
         ["quitar", mic] => remove(&[endpoint_guid(mic)?]),
         ["quitar-todo"] => remove(&installed()?),
-        ["corte", hz] => set_cutoff(hz),
+        ["ajuste", mic, name, value] => set_value(&endpoint_guid(mic)?, name, value),
         _ => Err(USAGE.into()),
     }
 }
@@ -92,8 +113,9 @@ const USAGE: &str = "uso:
   mixer-voz-setup probar <micrófono>
   mixer-voz-setup quitar <micrófono>
   mixer-voz-setup quitar-todo
-  mixer-voz-setup corte <Hz>
-<micrófono> es el id que muestra `lista`.";
+  mixer-voz-setup ajuste <micrófono> <nombre> <valor>
+<micrófono> es el id que muestra `lista`.
+<nombre>: Activo, Graves, CorteHz, Ruido (0-100), Puerta, PuertaDb (dB bajo cero).";
 
 /// Acepta `{0.0.1.00000000}.{guid}` o `{guid}`; devuelve `{guid}` en
 /// minúsculas (el nombre de la clave del micrófono).
@@ -120,6 +142,28 @@ fn endpoint_path(guid: &str) -> String {
 
 fn fx_path(guid: &str) -> String {
     format!(r"{CAPTURE}\{guid}\FxProperties")
+}
+
+fn props_path(guid: &str) -> String {
+    format!(r"{CAPTURE}\{guid}\Properties")
+}
+
+fn backup_path(guid: &str) -> String {
+    format!(r"{}\{guid}", backup_root())
+}
+
+/// Copia de lo que se toca en `Properties`.
+fn props_backup_path(guid: &str) -> String {
+    format!(r"{}\Propiedades", backup_path(guid))
+}
+
+/// Una clave de Windows para leer y cambiar valores (lo que permite a los
+/// administradores en las de los micrófonos).
+fn open_values(path: &str) -> windows_registry::Result<Key> {
+    LOCAL_MACHINE
+        .options()
+        .access(KEY_QUERY_VALUE | KEY_SET_VALUE)
+        .open(path)
 }
 
 fn backup_root() -> String {
@@ -176,14 +220,10 @@ fn install(guid: &str) -> Res<()> {
     LOCAL_MACHINE
         .open(endpoint_path(guid))
         .map_err(|_| "no existe ese micrófono (mira `lista`)".to_string())?;
-    let settings = LOCAL_MACHINE
+    LOCAL_MACHINE
         .create(ids::SETTINGS_KEY)
         .map_err(|e| format!("hace falta una terminal de administrador ({e})"))?;
-    if settings.get_u32(ids::CUTOFF_VALUE).is_err() {
-        settings
-            .set_u32(ids::CUTOFF_VALUE, ids::DEFAULT_CUTOFF_HZ)
-            .map_err(|e| e.to_string())?;
-    }
+    create_settings(guid)?;
 
     let fx = LOCAL_MACHINE
         .options()
@@ -191,6 +231,8 @@ fn install(guid: &str) -> Res<()> {
         .create()
         .open(fx_path(guid))
         .map_err(|e| format!("no se pudo abrir FxProperties del micrófono: {e}"))?;
+    let props = open_values(&props_path(guid))
+        .map_err(|e| format!("no se pudo abrir Properties del micrófono: {e}"))?;
     // La prueba de concepto no envuelve efectos del fabricante: si el hueco
     // está ocupado por otro, no se toca nada.
     for slot in [FX_STREAM, FX_PREMIX] {
@@ -201,23 +243,43 @@ fn install(guid: &str) -> Res<()> {
             ));
         }
     }
-    back_up(guid, &fx, &[FX_STREAM, SFX_MODES, FX_PREMIX, FX_COMPOSITE])?;
+    back_up(
+        &backup_path(guid),
+        &fx,
+        &[FX_STREAM, SFX_MODES, FX_PREMIX, FX_COMPOSITE, DISABLE_SYSFX],
+    )?;
+    back_up(
+        &props_backup_path(guid),
+        &props,
+        &[ENHANCEMENT, ENHANCEMENT_STATE],
+    )?;
 
     let dll = copy_dll()?;
     register(&dll)?;
     let write = |e| format!("no se pudo escribir en FxProperties: {e}");
 
     // Se prueban formas de ponerlo, cada una sumada a la anterior, hasta
-    // que Windows lo cargue.
+    // que Windows lo cargue. Las mejoras de Windows solo se tocan si hace
+    // falta (paso 2).
+    let blocked =
+        fx.get_u32(DISABLE_SYSFX).is_ok_and(|v| v != 0) || props.get_value(ENHANCEMENT).is_ok();
     let mut loaded = false;
-    for step in 1..=3 {
+    for step in 1..=4 {
         let (label, written) = match step {
             1 => (
                 "forma moderna",
                 fx.set_string(FX_STREAM, ids::APO_CLSID)
                     .and_then(|()| fx.set_multi_string(SFX_MODES, &[MODE_DEFAULT])),
             ),
-            2 => ("forma clásica", fx.set_string(FX_PREMIX, ids::APO_CLSID)),
+            2 if !blocked => continue,
+            2 => {
+                println!("Windows tiene sus propias mejoras en este micrófono: las quito.");
+                (
+                    "forma moderna sin las mejoras de Windows",
+                    unblock(&fx, &props),
+                )
+            }
+            3 => ("forma clásica", fx.set_string(FX_PREMIX, ids::APO_CLSID)),
             _ => (
                 "lista compuesta",
                 fx.set_multi_string(FX_COMPOSITE, &[ids::APO_CLSID]),
@@ -238,22 +300,42 @@ fn install(guid: &str) -> Res<()> {
         }
     }
     if !loaded {
-        println!("✘ Windows no cargó Mixer Voz en este micrófono. Lo dejo como estaba.");
-        return remove(&[guid.to_string()]);
+        remove(&[guid.to_string()])?;
+        return Err(NOT_LOADED.into());
     }
     remove_old_dlls(Some(&dll));
-    println!(
-        "✔ Windows cargó Mixer Voz en el micrófono (filtro de graves a {} Hz).",
-        current_cutoff()
-    );
+    println!("✔ Windows cargó Mixer Voz en el micrófono.");
+    println!("  Ajustes: {:?}", read_settings(guid));
     Ok(())
 }
 
-/// Abre el micrófono un momento y mira si el motor de audio cargó la DLL.
+/// Enciende los efectos y quita la mejora elegida de Windows (Voice
+/// Clarity), que reemplaza los efectos del micrófono. Ya hay copia.
+fn unblock(fx: &Key, props: &Key) -> windows_registry::Result<()> {
+    if fx.get_u32(DISABLE_SYSFX).is_ok_and(|v| v != 0) {
+        fx.set_u32(DISABLE_SYSFX, 0)?;
+    }
+    for name in [ENHANCEMENT, ENHANCEMENT_STATE] {
+        if props.get_value(name).is_ok() {
+            props.remove_value(name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Abre el micrófono un momento y mira si el efecto se preparó en él: lo
+/// anota en sus ajustes al hacerlo ([`ids::LOADED_VALUE`]).
 fn probe(guid: &str) -> Res<bool> {
     println!("Comprobando: abro el micrófono un momento (sin escuchar nada)…");
     let id = format!("{ENDPOINT_PREFIX}{guid}");
-    sys::with_mic_open(&id, Duration::from_secs(6), apo_loaded)
+    let since = ids::now_secs();
+    let key = ids::mic_key(guid).ok_or("micrófono inválido")?;
+    sys::with_mic_open(&id, Duration::from_secs(6), || {
+        LOCAL_MACHINE
+            .open(&key)
+            .and_then(|k| k.get_u64(ids::LOADED_VALUE))
+            .is_ok_and(|t| t >= since)
+    })
 }
 
 fn probe_command(guid: &str) -> Res<()> {
@@ -265,33 +347,11 @@ fn probe_command(guid: &str) -> Res<()> {
     Ok(())
 }
 
-/// ¿Tiene el motor de audio (audiodg.exe) cargada alguna DLL de Mixer Voz?
-fn apo_loaded() -> bool {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let tasklist = Path::new(&root).join("System32").join("tasklist.exe");
-    Command::new(tasklist)
-        .args([
-            "/fi",
-            "imagename eq audiodg.exe",
-            "/m",
-            "mixer-voz-*",
-            "/fo",
-            "csv",
-            "/nh",
-        ])
-        .output()
-        .is_ok_and(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .to_ascii_lowercase()
-                .contains("audiodg.exe")
-        })
-}
-
 /// Guarda cómo estaba cada valor antes de tocarlo (solo la primera vez: al
 /// reinstalar no se pisa el respaldo original).
-fn back_up(guid: &str, fx: &Key, names: &[&str]) -> Res<()> {
+fn back_up(path: &str, source: &Key, names: &[&str]) -> Res<()> {
     let backup = LOCAL_MACHINE
-        .create(format!(r"{}\{guid}", backup_root()))
+        .create(path)
         .map_err(|e| format!("no se pudo guardar el respaldo: {e}"))?;
     let mut absent = backup.get_multi_string(ABSENT).unwrap_or_default();
     for name in names {
@@ -299,7 +359,7 @@ fn back_up(guid: &str, fx: &Key, names: &[&str]) -> Res<()> {
         if recorded {
             continue;
         }
-        match fx.get_value(name) {
+        match source.get_value(name) {
             Ok(value) => backup.set_value(name, &value),
             Err(_) => {
                 absent.push((*name).to_string());
@@ -389,6 +449,9 @@ fn remove(guids: &[String]) -> Res<()> {
     }
     for guid in guids {
         restore(guid)?;
+        if let Some(key) = ids::mic_key(guid) {
+            let _ = LOCAL_MACHINE.remove_tree(key);
+        }
     }
     let last = installed()?.is_empty();
     if last {
@@ -406,31 +469,40 @@ fn remove(guids: &[String]) -> Res<()> {
     Ok(())
 }
 
-/// Deja `FxProperties` como estaba antes de instalar.
+/// Deja el micrófono como estaba antes de instalar.
 fn restore(guid: &str) -> Res<()> {
-    let path = format!(r"{}\{guid}", backup_root());
+    let path = backup_path(guid);
     let backup = LOCAL_MACHINE
         .open(&path)
         .map_err(|_| "Mixer Voz no está instalado en ese micrófono".to_string())?;
-    let fx = LOCAL_MACHINE
-        .options()
-        .access(KEY_QUERY_VALUE | KEY_SET_VALUE)
-        .open(fx_path(guid))
+    let fx = open_values(&fx_path(guid))
         .map_err(|e| format!("no se pudo abrir FxProperties del micrófono: {e}"))?;
-    let values = backup.values().map_err(|e| e.to_string())?;
-    for (name, value) in values {
-        if name == ABSENT {
-            for absent in backup.get_multi_string(ABSENT).unwrap_or_default() {
-                let _ = fx.remove_value(&absent);
-            }
-        } else {
-            fx.set_value(&name, &value)
-                .map_err(|e| format!("no se pudo restaurar {name}: {e}"))?;
-        }
+    put_back(&backup, &fx)?;
+    if let Ok(saved) = LOCAL_MACHINE.open(props_backup_path(guid)) {
+        let props = open_values(&props_path(guid))
+            .map_err(|e| format!("no se pudo abrir Properties del micrófono: {e}"))?;
+        put_back(&saved, &props)?;
     }
     LOCAL_MACHINE
         .remove_tree(&path)
         .map_err(|e| format!("no se pudo borrar el respaldo: {e}"))
+}
+
+/// Copia los valores de `backup` a `target` y borra los que no existían.
+fn put_back(backup: &Key, target: &Key) -> Res<()> {
+    let values = backup.values().map_err(|e| e.to_string())?;
+    for (name, value) in values {
+        if name == ABSENT {
+            for absent in backup.get_multi_string(ABSENT).unwrap_or_default() {
+                let _ = target.remove_value(&absent);
+            }
+        } else {
+            target
+                .set_value(&name, &value)
+                .map_err(|e| format!("no se pudo restaurar {name}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Borra las DLL que ya no se usan (`keep` es la actual). Si el motor de
@@ -460,23 +532,70 @@ fn remove_old_dlls(keep: Option<&Path>) {
 
 // --- ajustes y servicio -----------------------------------------------------------
 
-fn current_cutoff() -> u32 {
+/// Crea los ajustes del micrófono (sin pisar los que ya tenga) y deja que
+/// los usuarios cambien sus valores.
+fn create_settings(guid: &str) -> Res<()> {
+    let path = ids::mic_key(guid).ok_or("micrófono inválido")?;
     LOCAL_MACHINE
-        .open(ids::SETTINGS_KEY)
-        .and_then(|k| k.get_u32(ids::CUTOFF_VALUE))
-        .map_or(ids::DEFAULT_CUTOFF_HZ, ids::clamp_cutoff)
+        .create(ids::MICS_KEY)
+        .map_err(|e| format!("no se pudieron crear los ajustes: {e}"))?;
+    sys::let_users_set_values(ids::MICS_KEY)?;
+    let key = LOCAL_MACHINE
+        .create(&path)
+        .map_err(|e| format!("no se pudieron crear los ajustes: {e}"))?;
+    let d = Settings::default();
+    for (name, value) in [
+        (ids::ACTIVE_VALUE, u32::from(d.enabled)),
+        (ids::HIGH_PASS_VALUE, u32::from(d.high_pass)),
+        (ids::CUTOFF_VALUE, d.cutoff_hz),
+        (ids::NOISE_VALUE, d.noise),
+        (ids::GATE_VALUE, u32::from(d.gate)),
+        (ids::GATE_DB_VALUE, d.gate_db),
+    ] {
+        if key.get_u32(name).is_err() {
+            key.set_u32(name, value)
+                .map_err(|e| format!("no se pudieron crear los ajustes: {e}"))?;
+        }
+    }
+    // El ajuste general de la fase 1 ya no se usa.
+    if let Ok(general) = LOCAL_MACHINE.create(ids::SETTINGS_KEY) {
+        let _ = general.remove_value(ids::CUTOFF_VALUE);
+    }
+    Ok(())
 }
 
-fn set_cutoff(arg: &str) -> Res<()> {
-    let hz: u32 = arg
-        .parse()
-        .map_err(|_| "el corte debe ser un número de Hz")?;
-    let hz = ids::clamp_cutoff(hz);
+/// Los ajustes del micrófono como los verá el efecto.
+fn read_settings(guid: &str) -> Settings {
+    match ids::mic_key(guid).and_then(|p| LOCAL_MACHINE.open(p).ok()) {
+        Some(key) => Settings::read(|name| key.get_u32(name).ok()),
+        None => Settings::default(),
+    }
+}
+
+/// Cambia un ajuste de un micrófono. No hace falta administrador: es lo
+/// mismo que hará Mixer. Se aplica en vivo.
+fn set_value(guid: &str, name: &str, value: &str) -> Res<()> {
+    const NAMES: [&str; 6] = [
+        ids::ACTIVE_VALUE,
+        ids::HIGH_PASS_VALUE,
+        ids::CUTOFF_VALUE,
+        ids::NOISE_VALUE,
+        ids::GATE_VALUE,
+        ids::GATE_DB_VALUE,
+    ];
+    let name = NAMES
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(name))
+        .ok_or(USAGE)?;
+    let value: u32 = value.parse().map_err(|_| "el valor debe ser un número")?;
+    let path = ids::mic_key(guid).ok_or("micrófono inválido")?;
     LOCAL_MACHINE
-        .create(ids::SETTINGS_KEY)
-        .and_then(|k| k.set_u32(ids::CUTOFF_VALUE, hz))
-        .map_err(|e| format!("hace falta una terminal de administrador ({e})"))?;
-    println!("Corte a {hz} Hz. Se aplica cuando una app vuelva a abrir el micrófono.");
+        .options()
+        .access(KEY_QUERY_VALUE | KEY_SET_VALUE)
+        .open(path)
+        .and_then(|key| key.set_u32(name, value))
+        .map_err(|e| format!("Mixer Voz no está instalado en ese micrófono ({e})"))?;
+    println!("Ajustes: {:?}", read_settings(guid));
     Ok(())
 }
 

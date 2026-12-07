@@ -2,14 +2,16 @@
 //!
 //! Windows carga esta DLL dentro de su motor de audio (`audiodg.exe`) y le
 //! pasa el audio del micrófono cada ~10 ms. Aquí solo está la capa COM: el
-//! procesamiento vive en `voz-dsp`, en Rust seguro.
+//! procesamiento vive en `voz-dsp`, en Rust seguro, y los ajustes en vivo en
+//! `live.rs`.
 //!
 //! Reglas (un fallo aquí afecta al audio de todo el equipo):
 //! - Ante cualquier problema el audio pasa tal cual: nunca se corta.
 //! - Ningún pánico sale de la DLL: [`guard`] los atrapa en cada entrada.
 //! - En tiempo real (`APOProcess`) no se reserva memoria ni se bloquea: el
 //!   estado se toma con `try_lock` y, si está ocupado, el audio pasa tal cual.
-//! - Los ajustes del registro se acotan antes de usarlos.
+//! - Los ajustes del registro se acotan antes de usarlos; en tiempo real se
+//!   leen de un atómico.
 //!
 //! Todo el `unsafe` del efecto está en este archivo y en `agg.rs` (la
 //! agregación COM), con su `// SAFETY:`.
@@ -17,13 +19,14 @@
 #![allow(non_snake_case)]
 
 mod agg;
+mod live;
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use voz_dsp::HighPass;
-use voz_dsp::ids;
+use live::Live;
+use voz_dsp::Voice;
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, HANDLE,
     S_FALSE,
@@ -31,12 +34,14 @@ use windows::Win32::Foundation::{
 use windows::Win32::Media::Audio::Apo::{
     APO_CONNECTION_DESCRIPTOR, APO_CONNECTION_PROPERTY, APO_FLAG_DEFAULT, APO_REG_PROPERTIES,
     APOERR_ALREADY_INITIALIZED, APOERR_ALREADY_UNLOCKED, APOERR_APO_LOCKED,
-    APOERR_FORMAT_NOT_SUPPORTED, APOERR_NUM_CONNECTIONS_INVALID, APOInitBaseStruct, BUFFER_SILENT,
-    BUFFER_VALID, IAudioMediaType, IAudioProcessingObject, IAudioProcessingObject_Impl,
-    IAudioProcessingObjectConfiguration, IAudioProcessingObjectConfiguration_Impl,
-    IAudioProcessingObjectRT, IAudioProcessingObjectRT_Impl, IAudioSystemEffects_Impl,
-    IAudioSystemEffects2, IAudioSystemEffects2_Impl, UNCOMPRESSEDAUDIOFORMAT,
+    APOERR_FORMAT_NOT_SUPPORTED, APOERR_NUM_CONNECTIONS_INVALID, APOInitBaseStruct,
+    APOInitSystemEffects, BUFFER_SILENT, BUFFER_VALID, IAudioMediaType, IAudioProcessingObject,
+    IAudioProcessingObject_Impl, IAudioProcessingObjectConfiguration,
+    IAudioProcessingObjectConfiguration_Impl, IAudioProcessingObjectRT,
+    IAudioProcessingObjectRT_Impl, IAudioSystemEffects_Impl, IAudioSystemEffects2,
+    IAudioSystemEffects2_Impl, UNCOMPRESSEDAUDIOFORMAT,
 };
+use windows::Win32::Media::Audio::PKEY_AudioEndpoint_GUID;
 use windows::Win32::System::Com::{CoTaskMemAlloc, IClassFactory, IClassFactory_Impl};
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
@@ -46,9 +51,9 @@ const CLSID_MIXER_VOZ: GUID = GUID::from_u128(0x52b6a394_98d5_4283_8d42_3d874799
 /// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: muestras en coma flotante.
 const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
-/// Diagnóstico de la prueba de concepto: anota en `%TEMP%\mixer-voz.log`
-/// del motor de audio (LocalService) lo que pide Windows. Nunca en tiempo
-/// real, salvo el primer APOProcess. Se quitará al terminar la fase 1.
+/// Diagnóstico de las pruebas: anota en `%TEMP%\mixer-voz.log` del motor de
+/// audio (LocalService) lo que pide Windows. Nunca en tiempo real, salvo el
+/// primer APOProcess. Se quitará antes de publicar.
 fn diag(message: &str) {
     use std::io::Write;
     let _ = catch_unwind(|| {
@@ -174,7 +179,8 @@ impl IClassFactory_Impl for Factory_Impl {
 
 #[derive(Default)]
 struct State {
-    initialized: bool,
+    /// Ajustes en vivo, desde `Initialize`.
+    live: Option<Arc<Live>>,
     locked: Option<Locked>,
 }
 
@@ -182,7 +188,9 @@ struct State {
 struct Locked {
     channels: usize,
     max_frames: usize,
-    filter: HighPass,
+    rate: f32,
+    voice: Voice,
+    live: Arc<Live>,
     logged: bool,
 }
 
@@ -218,12 +226,24 @@ fn float_format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
     ok.then_some(format)
 }
 
-/// Frecuencia de corte guardada por el ayudante (acotada), o la de siempre.
-fn cutoff_hz() -> f32 {
-    let saved = windows_registry::LOCAL_MACHINE
-        .open(ids::SETTINGS_KEY)
-        .and_then(|key| key.get_u32(ids::CUTOFF_VALUE));
-    ids::clamp_cutoff(saved.unwrap_or(ids::DEFAULT_CUTOFF_HZ)) as f32
+/// GUID del micrófono donde está el efecto, de los datos de `Initialize`
+/// (APOInitSystemEffects y sus sucesores empiezan igual). `None` si Windows
+/// no lo da: entonces valen los ajustes generales.
+///
+/// # Safety
+/// `data` apunta a `size` bytes válidos durante la llamada.
+unsafe fn endpoint_guid(size: u32, data: *const u8) -> Option<String> {
+    if (size as usize) < size_of::<APOInitSystemEffects>() {
+        return None;
+    }
+    // SAFETY: hay bytes suficientes para la estructura (comprobado) y Windows
+    // la da alineada. Se toma prestada: sus interfaces son de Windows
+    // (ManuallyDrop, no se sueltan aquí).
+    let init = unsafe { &*data.cast::<APOInitSystemEffects>() };
+    let props = init.pAPOEndpointProperties.as_ref()?;
+    // SAFETY: llamada COM normal con una clave constante.
+    let value = unsafe { props.GetValue(&PKEY_AudioEndpoint_GUID) }.ok()?;
+    voz_dsp::ids::mic_guid(&value.to_string())
 }
 
 /// UTF-16 terminado en cero, recortado al tamaño del campo.
@@ -239,14 +259,20 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
     fn Reset(&self) -> Result<()> {
         guard(Ok(()), || {
             if let Some(locked) = self.state().locked.as_mut() {
-                locked.filter.reset();
+                locked.voice.reset();
             }
             Ok(())
         })
     }
 
+    /// El retraso de la supresión de ruido, en unidades de 100 ns.
     fn GetLatency(&self) -> Result<i64> {
-        Ok(0)
+        guard(Ok(0), || {
+            let state = self.state();
+            Ok(state.locked.as_ref().map_or(0, |l| {
+                (l.voice.latency() as f64 / f64::from(l.rate) * 1e7) as i64
+            }))
+        })
     }
 
     fn GetRegistrationProperties(&self) -> Result<*mut APO_REG_PROPERTIES> {
@@ -289,10 +315,15 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
                 return Err(E_INVALIDARG.into());
             }
             let mut state = self.state();
-            if state.initialized {
+            if state.live.is_some() {
                 return Err(APOERR_ALREADY_INITIALIZED.into());
             }
-            state.initialized = true;
+            // SAFETY: `data` no es nulo y tiene `size` bytes (lo da Windows).
+            let mic = unsafe { endpoint_guid(size, data) };
+            diag(&format!("  micrófono {mic:?}"));
+            let live = Live::new(mic);
+            diag(&format!("  ajustes {:?}", live.get()));
+            state.live = Some(live);
             Ok(())
         })
     }
@@ -378,16 +409,31 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
                 return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
             }
             let channels = in_fmt.dwSamplesPerFrame as usize;
-            let filter = HighPass::new(in_fmt.fFramesPerSecond, channels, cutoff_hz())
-                .ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
+            let rate = in_fmt.fFramesPerSecond;
             let mut state = self.state();
             if state.locked.is_some() {
                 return Err(APOERR_APO_LOCKED.into());
             }
+            // Sin `Initialize` (no debería pasar) valen los ajustes generales.
+            let live = state.live.get_or_insert_with(|| Live::new(None)).clone();
+            let voice =
+                Voice::new(rate, channels, live.get()).ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
+            live::mark_loaded(live.mic());
+            diag(&format!(
+                "  cadena lista: ruido {}, retraso {} cuadros",
+                if voice.has_denoise() {
+                    "sí"
+                } else {
+                    "no (formato)"
+                },
+                voice.latency()
+            ));
             state.locked = Some(Locked {
                 channels,
                 max_frames: input.u32MaxFrameCount as usize,
-                filter,
+                rate,
+                voice,
+                live,
                 logged: false,
             });
             Ok(())
@@ -424,7 +470,7 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             }
             // SAFETY: no son nulos; Windows no los usa mientras procesamos.
             let (input, output) = unsafe { (&*input, &mut *output) };
-            // Sin bloquear: si el estado está ocupado no hay filtro esta vez.
+            // Sin bloquear: si el estado está ocupado el audio pasa tal cual.
             let mut state = self.state.try_lock().ok();
             let locked = state.as_mut().and_then(|s| s.locked.as_mut());
             let Some(locked) = locked else {
@@ -440,27 +486,26 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             let frames = (input.u32ValidFrameCount as usize).min(locked.max_frames);
             let len = frames * locked.channels;
             output.u32ValidFrameCount = frames as u32;
-            if input.u32BufferFlags == BUFFER_SILENT {
-                output.u32BufferFlags = BUFFER_SILENT;
-                locked.filter.reset();
-                return;
-            }
             output.u32BufferFlags = BUFFER_VALID;
             if input.pBuffer == 0 || output.pBuffer == 0 || len == 0 {
                 return;
             }
+            locked.voice.apply(locked.live.get());
             // SAFETY: los búferes de Windows tienen al menos `max_frames`
             // cuadros de `channels` muestras f32 (lo dijo en LockForProcess)
             // y `frames` está acotado a eso. Si son distintos no se pisan
             // (el efecto no se declaró "en el sitio").
-            unsafe {
-                let out = std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, len);
-                if input.pBuffer != output.pBuffer {
-                    let src = std::slice::from_raw_parts(input.pBuffer as *const f32, len);
-                    out.copy_from_slice(src);
-                }
-                locked.filter.process(out);
+            let out = unsafe { std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, len) };
+            if input.u32BufferFlags == BUFFER_SILENT {
+                // Silencio: su contenido no vale, se procesan ceros (el
+                // retraso todavía guarda audio de antes).
+                out.fill(0.0);
+            } else if input.pBuffer != output.pBuffer {
+                // SAFETY: como arriba, para el búfer de entrada.
+                let src = unsafe { std::slice::from_raw_parts(input.pBuffer as *const f32, len) };
+                out.copy_from_slice(src);
             }
+            locked.voice.process(out);
         });
     }
 
@@ -493,6 +538,7 @@ impl IAudioSystemEffects2_Impl for VozApo_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voz_dsp::ids;
     use windows::Win32::Media::Audio::Apo::{
         APO_CONNECTION_BUFFER_TYPE_ALLOCATED, IAudioMediaType_Impl, IAudioSystemEffects,
     };

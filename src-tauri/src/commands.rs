@@ -44,6 +44,8 @@ pub const NAMES: &[&str] = &[
     "mini_open_main",
     "mini_close",
     "set_dial_channel",
+    "set_voz_enabled",
+    "install_voz",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -192,6 +194,50 @@ pub async fn set_mic_mute(engine: State<'_, EngineHandle>, muted: bool) -> Reply
 #[tauri::command]
 pub async fn set_mic_listen(engine: State<'_, EngineHandle>, enabled: bool) -> Reply {
     call(engine, Request::SetMicListen { enabled }).await
+}
+
+/// "Mejorar voz": encender o apagar el efecto en el micrófono predeterminado.
+#[tauri::command]
+pub async fn set_voz_enabled(engine: State<'_, EngineHandle>, enabled: bool) -> Reply {
+    call(engine, Request::SetVozEnabled { enabled }).await
+}
+
+/// "Mejorar voz": instalar el efecto en el micrófono predeterminado. Abre la
+/// ventana de permisos de Windows (lo único de Mixer que pide administrador)
+/// y espera al ayudante; después Mixer vuelve a mirar el micrófono.
+#[tauri::command]
+pub async fn install_voz(engine: State<'_, EngineHandle>) -> Reply {
+    use crate::audio::elevate::{self, Elevated};
+    use crate::voz;
+
+    let requester = engine.requester();
+    let target = call(engine.clone(), Request::VozInstallTarget).await?;
+    let mic = target
+        .as_str()
+        .ok_or("No hay ningún micrófono.")?
+        .to_string();
+    let exe = voz::setup_exe().ok_or("Falta el instalador de Mejorar voz.")?;
+    let args = voz::install_args(&mic).ok_or("Micrófono no válido.")?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || elevate::run(&exe, &args))
+        .await
+        .map_err(|_| "El instalador no respondió.".to_string())?;
+    // Pase lo que pase, la tarjeta muestra el estado real.
+    let _ = tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
+    match outcome {
+        Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
+        Ok(Elevated::Cancelled) => Err("Instalación cancelada.".into()),
+        Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => {
+            Err("Windows no cargó Mejorar voz en este micrófono. Quedó como estaba.".into())
+        }
+        Ok(Elevated::Exited(code)) => {
+            crate::logs::warn(&format!("El instalador de Mejorar voz terminó con {code}"));
+            Err("No se pudo instalar Mejorar voz. Quedó como estaba.".into())
+        }
+        Err(e) => {
+            crate::logs::warn(&format!("Instalador de Mejorar voz: {e}"));
+            Err("No se pudo abrir el instalador de Mejorar voz.".into())
+        }
+    }
 }
 
 /// Versión instalada, para mostrarla en la configuración.

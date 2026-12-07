@@ -36,6 +36,7 @@ use crate::state::{
     self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded,
     MicHotkey, MicHotkeyMode, OsdPosition, Settings, Theme, WindowState,
 };
+use crate::voz;
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -63,6 +64,7 @@ const MIC_POLICY_UNAVAILABLE: &str =
     "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
 const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
 const NO_MIC: &str = "No hay ningún micrófono conectado.";
+const VOZ_CHANGE_FAILED: &str = "No se pudo cambiar Mejorar voz.";
 const DIAL_FAILED: &str =
     "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.";
 const MIC_HOTKEY_FAILED: &str =
@@ -192,6 +194,14 @@ pub enum Request {
     SetMicListen {
         enabled: bool,
     },
+    /// "Mejorar voz" del micrófono predeterminado (si está instalado).
+    SetVozEnabled {
+        enabled: bool,
+    },
+    /// Id del micrófono predeterminado, para instalarle "Mejorar voz".
+    VozInstallTarget,
+    /// Vuelve a mandar el estado del micrófono (tras instalar el efecto).
+    EmitMic,
     /// Vuelve a mandar el estado del Maestro (la bandeja, al crearse).
     EmitMaster,
     /// Canal que mueven las teclas de volumen (el dial), o ninguno.
@@ -416,6 +426,8 @@ struct MicView<'a> {
     /// Por qué el medidor solo marca cuando otra app usa el micrófono.
     meter_note: Option<MeterNote>,
     apps: &'a [MicAppView],
+    /// "Mejorar voz" en este micrófono; `None` sin micrófono.
+    voz: Option<voz::VozView>,
 }
 
 /// Por qué Mixer no tiene el micrófono abierto para el medidor.
@@ -1041,6 +1053,23 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.emit_mic();
                 return Ok(Value::Null);
             }
+            Request::SetVozEnabled { enabled } => {
+                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(NO_MIC))?;
+                voz::set_enabled(&mic.endpoint.id, enabled).map_err(|e| {
+                    logs::warn(&format!("Mejorar voz: {e}"));
+                    ConfigError::Audio(VOZ_CHANGE_FAILED)
+                })?;
+                self.emit_mic();
+                return Ok(Value::Null);
+            }
+            Request::VozInstallTarget => {
+                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(NO_MIC))?;
+                return Ok(Value::String(mic.endpoint.id.clone()));
+            }
+            Request::EmitMic => {
+                self.emit_mic();
+                return Ok(Value::Null);
+            }
             Request::EmitMaster => {
                 self.emit_master();
                 return Ok(Value::Null);
@@ -1555,6 +1584,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.meter_note
             },
             apps: &self.mic_apps,
+            voz: self.mic.as_ref().map(|m| voz::view(&m.endpoint.id)),
         }
     }
 

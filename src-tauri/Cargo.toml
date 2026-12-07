@@ -24,6 +24,9 @@ tauri-plugin-single-instance = "2"
 # como dependencia del plugin autostart, que se quitó porque podía escribir en HKLM.
 windows-registry = "0.6"
 serde = { version = "1", features = ["derive"] }
+# Nombres y ajustes de "Mejorar voz", compartidos con el efecto y su ayudante
+# (voz/). Sin la feature `cadena`: no trae el procesamiento ni dependencias.
+voz-dsp = { path = "../voz/dsp", default-features = false }
 serde_json = "1"
 
 # Core Audio y COM. Misma versión que ya trae Tauri (0.62): no se duplica.

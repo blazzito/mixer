@@ -34,6 +34,8 @@
     "allow-set-mic-mute",
     "allow-set-mic-listen",
     "allow-set-dial-channel",
-    "allow-set-mic-hotkey"
+    "allow-set-mic-hotkey",
+    "allow-set-voz-enabled",
+    "allow-install-voz"
   ]
 }

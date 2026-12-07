@@ -1,12 +1,14 @@
 <script lang="ts">
   // Columna Micrófono: siempre el micrófono predeterminado de Windows (se
-  // cambia aquí mismo), su volumen y silencio de Windows, "Escuchar este
-  // dispositivo" y las apps que lo están usando.
+  // cambia aquí mismo), "Mejorar voz", su volumen y silencio de Windows,
+  // "Escuchar este dispositivo" y las apps que lo están usando.
   import Column from "./Column.svelte";
   import DeviceSelect from "./DeviceSelect.svelte";
   import Icon from "./Icon.svelte";
   import MicAppChip from "./MicAppChip.svelte";
   import { mixer } from "./mixer.svelte";
+  import VozCard from "./VozCard.svelte";
+  import VozInstallDialog from "./VozInstallDialog.svelte";
 
   const MIC_COLOR = "#e879f9";
 
@@ -37,6 +39,12 @@
   );
 </script>
 
+{#if mic && mixer.confirmingVozInstall}
+  <VozInstallDialog
+    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? "este micrófono"}
+  />
+{/if}
+
 {#if mic}
   <Column
     title="Micrófono"
@@ -55,6 +63,9 @@
   >
     {#snippet device()}
       <DeviceSelect />
+      {#if present && mic.voz}
+        <VozCard voz={mic.voz} color={MIC_COLOR} />
+      {/if}
     {/snippet}
     {#snippet controls()}
       <button

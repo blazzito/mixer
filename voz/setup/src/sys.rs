@@ -201,3 +201,68 @@ pub fn with_mic_open(
     unsafe { CoUninitialize() };
     result
 }
+
+/// Deja que los usuarios del equipo (Usuarios integrados) y el motor de
+/// audio (Servicio local) lean y cambien los valores de la clave
+/// `HKLM\<path>` y de sus subclaves, sin crear ni borrar claves: así Mixer
+/// ajusta el efecto sin pedir administrador, y el efecto anota cuándo se
+/// cargó. Se suma a los permisos heredados, que siguen igual.
+pub fn let_users_set_values(path: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_REGISTRY_KEY,
+        SetNamedSecurityInfoW,
+    };
+    use windows::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    use windows::core::BOOL;
+
+    // 0x2001B = leer valores, cambiar valores, listar subclaves, avisos y
+    // leer permisos. OICI: también para las subclaves (cada micrófono).
+    const SDDL: &str = "D:(A;OICI;0x2001b;;;BU)(A;OICI;0x2001b;;;LS)";
+    let fail =
+        |e: &dyn std::fmt::Display| format!("no se pudieron dar permisos a los ajustes: {e}");
+
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: SDDL constante; Windows reserva `sd`, que se libera abajo.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(SDDL),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+    }
+    .map_err(|e| fail(&e))?;
+    let result = (|| {
+        let mut present = BOOL(0);
+        let mut defaulted = BOOL(0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `sd` es el descriptor válido de arriba; las salidas son
+        // variables locales. `dacl` apunta dentro de `sd`, que sigue vivo.
+        unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) }
+            .map_err(|e| fail(&e))?;
+        if !present.as_bool() || dacl.is_null() {
+            return Err(fail(&"descriptor sin lista de acceso"));
+        }
+        let object = HSTRING::from(format!(r"MACHINE\{path}"));
+        // SAFETY: nombre y lista de acceso válidos durante la llamada.
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                &object,
+                SE_REGISTRY_KEY,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+        };
+        code.ok().map_err(|e| fail(&e))
+    })();
+    // SAFETY: memoria que reservó ConvertStringSecurityDescriptor…, una vez.
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    result
+}

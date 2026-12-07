@@ -36,6 +36,8 @@ fn main() {
         "mini_ready",
         "mini_open_main",
         "mini_close",
+        "set_voz_enabled",
+        "install_voz",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

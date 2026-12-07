@@ -1,7 +1,16 @@
 [package]
 name = "voz-dsp"
-description = "Procesamiento de la voz de Mixer: filtros, sin dependencias ni unsafe"
+description = "Procesamiento de la voz de Mixer: filtros, dinámica y supresión de ruido, sin unsafe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
+
+[features]
+# La cadena de audio (con la supresión de ruido). Mixer no la necesita:
+# solo usa los nombres y los ajustes, sin esta feature.
+default = ["cadena"]
+cadena = ["dep:nnnoiseless"]

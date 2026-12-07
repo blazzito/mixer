@@ -1,13 +1,26 @@
 //! Procesamiento de la voz de Mixer.
 //!
-//! Todo aquí es Rust seguro, sin dependencias y sin tocar Windows: la DLL del
-//! efecto (`apo`) solo le pasa el audio. Reglas para lo que corre en tiempo
-//! real ([`HighPass::process`]): no reserva memoria, no bloquea y nunca entra
-//! en pánico; una muestra rara (NaN, infinito) se trata como silencio.
+//! Todo aquí es Rust seguro y sin tocar Windows: la DLL del efecto (`apo`)
+//! solo le pasa el audio a [`Voice`]. Reglas para lo que corre en tiempo
+//! real: no reserva memoria, no bloquea y nunca entra en pánico; una muestra
+//! rara (NaN, infinito) se trata como silencio.
+//!
+//! Única dependencia: `nnnoiseless` (BSD-3), la supresión de ruido, con la
+//! feature `cadena` (Mixer usa este crate sin ella: solo nombres y ajustes).
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "cadena")]
+pub mod denoise;
+pub mod dynamics;
 pub mod ids;
+pub mod settings;
+#[cfg(feature = "cadena")]
+pub mod voice;
+
+pub use settings::Settings;
+#[cfg(feature = "cadena")]
+pub use voice::Voice;
 
 /// Coeficientes de un filtro de segundo orden (biquad), ya normalizados.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,25 +92,38 @@ impl HighPass {
         self.state.fill([0.0; 2]);
     }
 
+    /// Cambia el corte sin reservar memoria. Si no es válido, se queda el de
+    /// antes.
+    pub fn set_cutoff(&mut self, rate: f32, cutoff: f32) {
+        if let Some(coeffs) = Coeffs::high_pass(rate, cutoff) {
+            self.coeffs = coeffs;
+        }
+    }
+
     /// Filtra en el sitio. Si el búfer no termina en un cuadro completo, lo
     /// que sobra se deja como está.
     pub fn process(&mut self, samples: &mut [f32]) {
-        let Coeffs { b0, b1, b2, a1, a2 } = self.coeffs;
         let channels = self.state.len();
         for frame in samples.chunks_exact_mut(channels) {
-            for (sample, [z1, z2]) in frame.iter_mut().zip(self.state.iter_mut()) {
-                let x = if sample.is_finite() { *sample } else { 0.0 };
-                let y = b0 * x + *z1;
-                *z1 = b1 * x - a1 * y + *z2;
-                *z2 = b2 * x - a2 * y;
-                if z1.abs() < DENORMAL {
-                    *z1 = 0.0;
-                }
-                if z2.abs() < DENORMAL {
-                    *z2 = 0.0;
-                }
-                *sample = y;
+            self.process_frame(frame);
+        }
+    }
+
+    /// Un cuadro (una muestra por canal) en el sitio.
+    pub fn process_frame(&mut self, frame: &mut [f32]) {
+        let Coeffs { b0, b1, b2, a1, a2 } = self.coeffs;
+        for (sample, [z1, z2]) in frame.iter_mut().zip(self.state.iter_mut()) {
+            let x = if sample.is_finite() { *sample } else { 0.0 };
+            let y = b0 * x + *z1;
+            *z1 = b1 * x - a1 * y + *z2;
+            *z2 = b2 * x - a2 * y;
+            if z1.abs() < DENORMAL {
+                *z1 = 0.0;
             }
+            if z2.abs() < DENORMAL {
+                *z2 = 0.0;
+            }
+            *sample = y;
         }
     }
 }

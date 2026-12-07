@@ -1,4 +1,5 @@
-//! Nombres que comparten la DLL del efecto y el ayudante que la instala.
+//! Nombres que comparten la DLL del efecto, el ayudante que la instala y
+//! Mixer, que cambia los ajustes.
 
 /// CLSID del efecto "Mixer Voz". No cambia nunca: Windows lo guarda en el
 /// registro del micrófono.
@@ -7,20 +8,52 @@ pub const APO_CLSID: &str = "{52B6A394-98D5-4283-8D42-3D8747995951}";
 /// IID de IAudioProcessingObject, que Windows exige en el registro del efecto.
 pub const APO_INTERFACE: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
 
-/// Ajustes del efecto (HKLM, los escribe el ayudante; el efecto solo lee).
+/// Clave del efecto en HKLM (la crea el ayudante).
 pub const SETTINGS_KEY: &str = r"SOFTWARE\Mixer\Voz";
 
-/// Frecuencia de corte del filtro de graves, en Hz (DWORD).
+/// Ajustes de cada micrófono: `Micros\{guid}`. El ayudante deja que los
+/// usuarios del equipo cambien sus valores, para que Mixer los ajuste sin
+/// pedir administrador; el efecto solo los lee y los acota.
+pub const MICS_KEY: &str = r"SOFTWARE\Mixer\Voz\Micros";
+
+/// Valores (DWORD) de cada micrófono.
+pub const ACTIVE_VALUE: &str = "Activo";
+pub const HIGH_PASS_VALUE: &str = "Graves";
 pub const CUTOFF_VALUE: &str = "CorteHz";
+pub const NOISE_VALUE: &str = "Ruido";
+pub const GATE_VALUE: &str = "Puerta";
+/// Umbral de la puerta en dB bajo cero (50 = -50 dBFS).
+pub const GATE_DB_VALUE: &str = "PuertaDb";
+/// QWORD que escribe el efecto al prepararse en un micrófono: segundos
+/// desde 1970. Así se sabe que Windows lo está usando en ese micrófono.
+pub const LOADED_VALUE: &str = "Cargado";
 
-pub const DEFAULT_CUTOFF_HZ: u32 = 80;
-const MIN_CUTOFF_HZ: u32 = 20;
-/// Alto a propósito para la prueba "voz de teléfono", que se nota al oído.
-const MAX_CUTOFF_HZ: u32 = 4_000;
+/// Segundos desde 1970, para [`LOADED_VALUE`].
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
-/// Lo que venga del registro se acota: el efecto nunca confía en él.
-pub fn clamp_cutoff(hz: u32) -> u32 {
-    hz.clamp(MIN_CUTOFF_HZ, MAX_CUTOFF_HZ)
+/// El GUID de un micrófono, en minúsculas y con llaves, a partir de su
+/// identificador de Windows (`{0.0.1.00000000}.{guid}`) o del GUID solo.
+/// `None` si no tiene esa forma: nunca se usa texto libre en una ruta.
+pub fn mic_guid(id: &str) -> Option<String> {
+    let guid = id.rsplit('.').next()?;
+    let inner = guid.strip_prefix('{')?.strip_suffix('}')?;
+    let groups: Vec<&str> = inner.split('-').collect();
+    let sizes = [8, 4, 4, 4, 12];
+    let ok = groups.len() == sizes.len()
+        && groups
+            .iter()
+            .zip(sizes)
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
+    ok.then(|| guid.to_ascii_lowercase())
+}
+
+/// Clave de los ajustes de un micrófono, en HKLM.
+pub fn mic_key(id: &str) -> Option<String> {
+    Some(format!(r"{MICS_KEY}\{}", mic_guid(id)?))
 }
 
 #[cfg(test)]
@@ -28,9 +61,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_corte_se_acota() {
-        assert_eq!(clamp_cutoff(0), 20);
-        assert_eq!(clamp_cutoff(80), 80);
-        assert_eq!(clamp_cutoff(u32::MAX), 4_000);
+    fn guid_del_microfono() {
+        let want = Some("{b2157144-bcaf-4a0c-83fd-931251a5f68d}".to_string());
+        assert_eq!(
+            mic_guid("{0.0.1.00000000}.{B2157144-BCAF-4A0C-83FD-931251A5F68D}"),
+            want
+        );
+        assert_eq!(mic_guid("{b2157144-bcaf-4a0c-83fd-931251a5f68d}"), want);
+        assert_eq!(
+            mic_key("{b2157144-bcaf-4a0c-83fd-931251a5f68d}").unwrap(),
+            r"SOFTWARE\Mixer\Voz\Micros\{b2157144-bcaf-4a0c-83fd-931251a5f68d}"
+        );
+    }
+
+    #[test]
+    fn rechaza_lo_que_no_es_un_guid() {
+        for bad in [
+            "",
+            "{}",
+            r"{b2157144-bcaf-4a0c-83fd-931251a5f68d}\..",
+            "{b2157144-bcaf-4a0c-83fd-931251a5f68}",
+            "{g2157144-bcaf-4a0c-83fd-931251a5f68d}",
+            "b2157144-bcaf-4a0c-83fd-931251a5f68d",
+            "{0.0.1.00000000}.{b2157144-bcaf-4a0c-83fd}",
+        ] {
+            assert_eq!(mic_guid(bad), None, "{bad}");
+        }
     }
 }
