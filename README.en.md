@@ -67,6 +67,10 @@ If something ends up in a strange state, **Reset Windows audio...** returns ever
 
 Mejorar voz is a Windows audio effect (an APO) made by Mixer, installed on the real microphone: what you say already comes out improved to any app, with no virtual microphone. The stages run in this order: low-cut filter, noise suppression ([nnnoiseless](https://github.com/jneem/nnnoiseless), RNNoise in Rust), gate, equalizer, de-esser, leveler, gain and a fixed limiter.
 
+![Mejorar voz panel](docs/screenshots/mejorar-voz.png)
+
+![Mejorar voz equalizer](docs/screenshots/ecualizador.png)
+
 For Windows to load it, some system locations must be written, so **installing it on a microphone asks for administrator rights**. A separate helper does it (`mixer-voz-setup.exe`); Mixer itself still never runs as administrator. The helper only touches:
 
 - `%ProgramFiles%\Mixer\Voz\`: the effect's DLL, in a folder only administrators can change.

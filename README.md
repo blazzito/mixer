@@ -65,6 +65,10 @@ Si algo queda raro, **Restablecer audio de Windows...** devuelve todas las apps 
 
 Mejorar voz es un efecto de audio de Windows (un APO) hecho por Mixer, que se instala en el micrófono real: lo que dices sale ya mejorado hacia cualquier app, sin micrófono virtual. Los bloques van en este orden: filtro de graves, supresión de ruido ([nnnoiseless](https://github.com/jneem/nnnoiseless), RNNoise en Rust), puerta, ecualizador, de-esser, nivelador, ganancia y un limitador fijo.
 
+![Panel de Mejorar voz](docs/screenshots/mejorar-voz.png)
+
+![Ecualizador de Mejorar voz](docs/screenshots/ecualizador.png)
+
 Para que Windows lo cargue hace falta escribir en zonas del sistema, así que **instalarlo en un micrófono pide permiso de administrador**. Lo hace un ayudante aparte (`mixer-voz-setup.exe`); Mixer en sí sigue sin ser administrador. El ayudante solo toca:
 
 - `%ProgramFiles%\Mixer\Voz\`: la DLL del efecto, en una carpeta que solo pueden cambiar los administradores.
