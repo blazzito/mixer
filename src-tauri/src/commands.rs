@@ -304,9 +304,10 @@ pub fn osd_ready(window: tauri::WebviewWindow) -> Result<(), String> {
 
 // --- Mezclador pequeño -----------------------------------------------------------
 
-/// Tamaño posible del mezclador pequeño, en píxeles lógicos.
-const MINI_WIDTH: std::ops::RangeInclusive<f64> = 160.0..=1600.0;
-const MINI_HEIGHT: std::ops::RangeInclusive<f64> = 160.0..=600.0;
+/// Tamaño posible del mezclador pequeño, en píxeles lógicos (lo que pida la
+/// interfaz se ajusta a este rango).
+const MINI_WIDTH: (f64, f64) = (160.0, 1600.0);
+const MINI_HEIGHT: (f64, f64) = (40.0, 600.0);
 
 /// El mezclador pequeño ya pintó con su tamaño: se coloca y se muestra.
 #[tauri::command]
@@ -314,9 +315,11 @@ pub fn mini_ready(window: tauri::WebviewWindow, width: f64, height: f64) -> Resu
     if window.label() != crate::mini::MINI_WINDOW {
         return Err("Solo para el mezclador pequeño.".into());
     }
-    if !MINI_WIDTH.contains(&width) || !MINI_HEIGHT.contains(&height) {
+    if !width.is_finite() || !height.is_finite() {
         return Err("Tamaño no válido.".into());
     }
+    let width = width.clamp(MINI_WIDTH.0, MINI_WIDTH.1);
+    let height = height.clamp(MINI_HEIGHT.0, MINI_HEIGHT.1);
     crate::mini::show(window.app_handle(), width, height);
     Ok(())
 }

@@ -55,14 +55,20 @@ const NAMES: Record<number, string> = {
   0xb1: "Pista anterior",
   0xb2: "Detener",
   0xb3: "Reproducir/Pausa",
-  0xba: "Ñ",
+  // Signos según el teclado latinoamericano (en el de España algunos cambian;
+  // la Ñ es la misma en los dos).
+  0xba: "´",
   0xbb: "+",
   0xbc: ",",
   0xbd: "-",
   0xbe: ".",
-  0xc0: "´",
+  0xbf: "}",
+  0xc0: "Ñ",
+  0xdb: "'",
+  0xdc: "|",
+  0xdd: "¿",
   0xde: "{",
-  0xdc: "}",
+  0xe2: "<",
 };
 
 /** Modificadores y teclas que Rust rechaza (ver `MicHotkey::check`). */
@@ -97,13 +103,16 @@ export function comboLabel(hotkey: Pick<MicHotkey, "key" | "ctrl" | "alt" | "shi
   return parts.join(" + ");
 }
 
-/** Una tecla sola de escritura (letra, número, espacio…) deja de escribirse
- * en todas las apps: conviene avisar. */
+/** Una tecla de escritura (letra, número, espacio, teclado numérico…) sola,
+ * o con Ctrl+Alt (= AltGr en teclados en español: @, #, €…), deja de
+ * escribirse en todas las apps: conviene avisar. */
 export function blocksTyping(hotkey: Pick<MicHotkey, "key" | "ctrl" | "alt">): boolean {
-  if (hotkey.ctrl || hotkey.alt) return false;
+  const altGr = hotkey.ctrl && hotkey.alt;
+  if ((hotkey.ctrl || hotkey.alt) && !altGr) return false;
   const k = hotkey.key;
   return (
     (k >= 0x30 && k <= 0x5a) ||
+    (k >= 0x60 && k <= 0x6f) ||
     k === 0x20 ||
     k === 0x0d ||
     k === 0x08 ||

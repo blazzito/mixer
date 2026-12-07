@@ -221,8 +221,14 @@
           <p class="note error" role="alert">{hotkeyError}</p>
         {:else if hotkey && blocksTyping(hotkey)}
           <p class="note">
-            Con {comboLabel(hotkey)} solo, esa tecla ya no se escribe en ninguna app. Mejor con
-            Ctrl o Alt, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+            {#if hotkey.ctrl && hotkey.alt}
+              Ctrl + Alt equivale a AltGr: con {comboLabel(hotkey)}, el carácter de AltGr en esa
+              tecla (como @ o #) ya no se escribe en ninguna app. Mejor con Ctrl + Shift o Alt +
+              Shift, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+            {:else}
+              Con {comboLabel(hotkey)} solo, esa tecla ya no se escribe en ninguna app. Mejor con
+              Ctrl o Alt, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+            {/if}
           </p>
         {/if}
         <div class="modes" role="radiogroup" aria-label="Qué hace el atajo">

@@ -3,6 +3,18 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.3.0
+
+- Atajo del micrófono: elige una tecla o combinación en Configuración y su
+  modo: pulsar para hablar, silenciar/activar o pulsar para silenciar. Con
+  un sonido corto opcional y un aviso en pantalla (en la esquina, arriba o
+  abajo) que no le quita el foco al juego.
+- Mezclador rápido: un clic en el icono de la bandeja abre una ventanita
+  con el Maestro y tus canales. Doble clic abre Mixer completo.
+- Los botones de añadir canal y de configuración quedan siempre a la
+  vista, y unas flechas avisan cuando hay canales fuera de la ventana.
+- La configuración se desplaza por dentro, con el título fijo.
+
 ## 0.2.1
 
 - Si Mixer no puede leer su configuración, ya no la pierde: antes de usar

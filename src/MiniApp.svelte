@@ -138,7 +138,10 @@
     height: auto;
   }
 
+  /* Ancho natural aunque la ventana aún sea más estrecha: es lo que se mide
+     para ajustarla (si no, nunca crecería al añadir canales). */
   .mini {
+    width: max-content;
     display: inline-flex;
     flex-direction: column;
     color: var(--text);
@@ -199,6 +202,7 @@
   }
 
   .strip {
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
     align-items: center;

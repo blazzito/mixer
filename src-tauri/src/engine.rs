@@ -641,6 +641,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
             self.process(pending);
             self.tick();
         }
+        // "Pulsar para hablar" mantiene el micrófono silenciado: al salir (o
+        // al reiniciarse para actualizar) se devuelve a las demás apps.
+        if self.push_to_talk() {
+            let _ = self.with_mic_volume(|v| v.set_muted(false));
+        }
         self.save_now();
     }
 
@@ -1123,6 +1128,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     /// Se pulsó o se soltó el atajo del micrófono.
     fn mic_hotkey_edge(&mut self, edge: HotkeyEdge) {
+        if edge == HotkeyEdge::Released {
+            // Pase lo que pase después (micro desconectado, atajo cambiado o
+            // quitado mientras se mantenía), el aviso no se queda en pantalla.
+            self.ui.mic_osd_hide();
+        }
         let Some(hotkey) = self.config.mic_hotkey else {
             return;
         };
@@ -1156,9 +1166,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute if pressed => {
                         self.ui.mic_osd(muted, hotkey.osd, true);
                     }
-                    MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute => {
-                        self.ui.mic_osd_hide();
-                    }
+                    // Al soltar ya se ocultó arriba.
+                    MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute => {}
                     MicHotkeyMode::Toggle => self.ui.mic_osd(muted, hotkey.osd, false),
                 }
             }
@@ -1873,9 +1882,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
+            // El atajo del micrófono, solo si quedó registrado.
+            mic_hotkey: self.config.mic_hotkey.filter(|_| self.mic_hotkey.is_some()),
             // Solo si las teclas se registraron: si Windows no lo dejó al
             // arrancar, la perilla no se ve activa (se guarda la elección).
-            mic_hotkey: self.config.mic_hotkey.filter(|_| self.mic_hotkey.is_some()),
             dial_channel_id: self
                 .config
                 .dial_channel
