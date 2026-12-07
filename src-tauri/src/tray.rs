@@ -117,6 +117,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         app,
         &[
             &MenuItem::with_id(app, "show", "Abrir Mixer", true, None::<&str>)?,
+            &MenuItem::with_id(app, "mini", "Mezclador rápido", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &mute_item,
             &PredefinedMenuItem::separator(app)?,
@@ -158,6 +159,12 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => show_main(app),
+            "mini" => {
+                // Crear una ventana con WebView desde este hilo (el principal)
+                // puede bloquear la app en Windows: se hace desde otro.
+                let app = app.clone();
+                std::thread::spawn(move || crate::mini::toggle(&app));
+            }
             "mute" => {
                 // El check lo pone la respuesta del motor (`set_muted`): si el
                 // motor no está, no queda marcado algo que no pasó.
@@ -319,8 +326,7 @@ fn single_click(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(DOUBLE_CLICK_WAIT);
         if CLICKS.load(Ordering::Relaxed) == click {
-            // Por ahora la ventana completa; luego, el mezclador pequeño.
-            show_main(&app);
+            crate::mini::toggle(&app);
         }
     });
 }

@@ -176,6 +176,11 @@ export const api = {
   setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),
   /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */
   setDialChannel: (id: string | null) => invoke("set_dial_channel", { id }),
+  // Mezclador pequeño (solo desde su ventana).
+  /** Ya pintó con este tamaño (px lógicos): Rust lo coloca y lo muestra. */
+  miniReady: (width: number, height: number) => invoke("mini_ready", { width, height }),
+  miniOpenMain: () => invoke("mini_open_main"),
+  miniClose: () => invoke("mini_close"),
 };
 
 export const events = {
@@ -208,6 +213,8 @@ export const events = {
   /** Cambió el micrófono (dispositivo, volumen desde Windows, apps que lo usan…). */
   onMic: (cb: (mic: MicState) => void): Promise<UnlistenFn> =>
     listen<MicState>("mic-changed", (e) => cb(e.payload)),
+  /** El mezclador pequeño se va a mostrar otra vez: ponerse al día. */
+  onMiniOpen: (cb: () => void): Promise<UnlistenFn> => listen("mini-open", () => cb()),
   /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */
   onUpdateStatus: (cb: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
     listen<UpdateStatus>("update-status", (e) => cb(e.payload)),

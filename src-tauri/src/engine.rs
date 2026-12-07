@@ -843,10 +843,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Request::SetChannelVolume { id, volume } => {
                 self.config.set_channel_volume(&id, volume)?;
                 self.apply_channel_volumes(&id);
+                self.emit_channel(&id);
             }
             Request::SetChannelMute { id, muted } => {
                 self.config.set_channel_mute(&id, muted)?;
                 self.apply_channel_volumes(&id);
+                self.emit_channel(&id);
             }
             Request::SetChannelDevice { id, device_id } => {
                 if let Some(device) = &device_id
@@ -1037,7 +1039,13 @@ impl<'com, U: UiSink> Engine<'com, U> {
         };
         self.apply_channel_volumes(&id);
         self.mark_dirty();
-        if let Some(channel) = self.config.channel(&id) {
+        self.emit_channel(&id);
+    }
+
+    /// Avisa a las ventanas (la grande y el mezclador pequeño) del volumen y
+    /// silencio de un canal. Cada una ignora el campo que está cambiando ella.
+    fn emit_channel(&self, id: &str) {
+        if let Some(channel) = self.config.channel(id) {
             self.ui.emit(
                 events::CHANNEL_CHANGED,
                 json!({ "id": channel.id, "volume": channel.volume, "muted": channel.muted }),

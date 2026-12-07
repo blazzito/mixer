@@ -144,6 +144,11 @@ class Mixer {
     }
   }
 
+  /** Vuelve a pedir el estado completo (el mezclador pequeño, al abrirse). */
+  refresh(): Promise<void> {
+    return this.#loadState();
+  }
+
   stop(): void {
     for (const unlisten of this.#unlisten) unlisten();
     this.#unlisten = [];

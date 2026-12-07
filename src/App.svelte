@@ -38,6 +38,41 @@
   });
   let board: HTMLElement | undefined = $state();
 
+  // Flechas a los lados cuando hay columnas fuera de la vista.
+  let hiddenLeft = $state(false);
+  let hiddenRight = $state(false);
+
+  function updateHidden(): void {
+    if (!board) return;
+    hiddenLeft = board.scrollLeft > 4;
+    hiddenRight = board.scrollLeft + board.clientWidth < board.scrollWidth - 4;
+  }
+
+  function scrollToEdge(end: boolean): void {
+    board?.scrollTo({
+      left: end ? board.scrollWidth : 0,
+      behavior: reducedMotion() ? "auto" : "smooth",
+    });
+  }
+
+  $effect(() => {
+    const element = board;
+    if (!element) return;
+    const observer = new ResizeObserver(updateHidden);
+    observer.observe(element);
+    element.addEventListener("scroll", updateHidden, { passive: true });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", updateHidden);
+    };
+  });
+
+  // Al añadir, borrar o reordenar canales cambia el ancho del contenido.
+  $effect(() => {
+    void mixer.data?.channels.length;
+    requestAnimationFrame(updateHidden);
+  });
+
   async function addChannel(): Promise<void> {
     const id = await mixer.createChannel();
     if (id === null) return;
@@ -96,6 +131,29 @@
 
     <main class="workspace">
       <!-- Solo esto se desplaza; la franja de botones queda fija a la derecha. -->
+      <div class="lane">
+      {#if hiddenLeft}
+        <button
+          type="button"
+          class="scroll-hint left"
+          title="Ir al principio"
+          aria-label="Ir al principio"
+          onclick={() => scrollToEdge(false)}
+        >
+          <Icon name="chevron" size={18} />
+        </button>
+      {/if}
+      {#if hiddenRight}
+        <button
+          type="button"
+          class="scroll-hint right"
+          title="Hay más canales: ir al final"
+          aria-label="Hay más canales: ir al final"
+          onclick={() => scrollToEdge(true)}
+        >
+          <Icon name="chevron" size={18} />
+        </button>
+      {/if}
       <div class="board" bind:this={board}>
       <MicColumn />
 
@@ -178,6 +236,7 @@
         </div>
       {/each}
       </div>
+      </div>
 
       <div class="rail">
         <button
@@ -254,6 +313,62 @@
     gap: var(--space-3);
     min-height: 0;
     padding: var(--space-4);
+  }
+
+  .lane {
+    position: relative;
+    flex: 1;
+    display: flex;
+    min-width: 0;
+  }
+
+  /* Flechas sobre los bordes cuando hay columnas fuera de la vista. */
+  .scroll-hint {
+    position: absolute;
+    top: 50%;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 64px;
+    padding: 0;
+    border: 1px solid var(--border-hover);
+    border-radius: var(--radius-pill);
+    background: var(--bg-glass);
+    backdrop-filter: blur(8px);
+    color: var(--text);
+    box-shadow: 0 4px 14px var(--shadow-strong);
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition:
+      background 120ms,
+      border-color 120ms;
+  }
+
+  .scroll-hint.left {
+    left: 2px;
+  }
+
+  .scroll-hint.right {
+    right: 2px;
+  }
+
+  .scroll-hint.left :global(svg) {
+    transform: rotate(90deg);
+  }
+
+  .scroll-hint.right :global(svg) {
+    transform: rotate(-90deg);
+  }
+
+  .scroll-hint:hover {
+    border-color: var(--master);
+    background: var(--bg-column);
+  }
+
+  .scroll-hint:focus-visible {
+    outline: 2px solid var(--master);
+    outline-offset: 2px;
   }
 
   /* El margen negativo con su padding deja ver los anillos de foco de las

@@ -15,6 +15,7 @@ pub mod commands;
 pub mod encode;
 pub mod engine;
 pub mod logs;
+pub mod mini;
 pub mod state;
 pub mod tray;
 pub mod updater;
@@ -98,6 +99,9 @@ pub fn run() -> Result<(), String> {
             commands::set_mic_mute,
             commands::set_mic_listen,
             commands::set_dial_channel,
+            commands::mini_ready,
+            commands::mini_open_main,
+            commands::mini_close,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
@@ -162,6 +166,19 @@ pub fn run() -> Result<(), String> {
         })
         // Minimizar, restaurar, enfocar: decidir si se leen los niveles.
         .on_window_event(|window, event| {
+            // El mezclador pequeño: se oculta al cerrarlo o al perder el foco.
+            // Lo demás (tamaño guardado, niveles, micrófono) es de la grande.
+            if window.label() == mini::MINI_WINDOW {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        mini::hide(window.app_handle());
+                    }
+                    tauri::WindowEvent::Focused(false) => mini::hide(window.app_handle()),
+                    _ => {}
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Cerrar = ocultar en la bandeja. Para salir: "Salir" en la bandeja.
                 api.prevent_close();

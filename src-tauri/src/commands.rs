@@ -38,6 +38,9 @@ pub const NAMES: &[&str] = &[
     "set_mic_volume",
     "set_mic_mute",
     "set_mic_listen",
+    "mini_ready",
+    "mini_open_main",
+    "mini_close",
     "set_dial_channel",
 ];
 
@@ -237,16 +240,29 @@ mod tests {
     fn manifiesto_y_permisos_coinciden() {
         let build = include_str!("../build.rs");
         let capabilities = include_str!("../capabilities/default.json");
+        let mini = include_str!("../capabilities/mini.json");
         for name in super::NAMES {
             assert!(
                 build.contains(&format!("\"{name}\"")),
                 "{name} falta en build.rs"
             );
             let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            // Los del mezclador pequeño, solo en sus permisos.
+            let (file, other) = if name.starts_with("mini_") {
+                (mini, capabilities)
+            } else {
+                (capabilities, mini)
+            };
             assert!(
-                capabilities.contains(&permission),
+                file.contains(&permission),
                 "{permission} falta en capabilities"
             );
+            if name.starts_with("mini_") {
+                assert!(
+                    !other.contains(&permission),
+                    "{permission} no va en la ventana grande"
+                );
+            }
         }
         assert_eq!(
             build.matches("\",").count(),
@@ -260,4 +276,36 @@ mod tests {
 #[tauri::command]
 pub async fn set_dial_channel(engine: State<'_, EngineHandle>, id: Option<String>) -> Reply {
     call(engine, Request::SetDialChannel { id }).await
+}
+
+// --- Mezclador pequeño -----------------------------------------------------------
+
+/// Tamaño posible del mezclador pequeño, en píxeles lógicos.
+const MINI_WIDTH: std::ops::RangeInclusive<f64> = 160.0..=1600.0;
+const MINI_HEIGHT: std::ops::RangeInclusive<f64> = 160.0..=600.0;
+
+/// El mezclador pequeño ya pintó con su tamaño: se coloca y se muestra.
+#[tauri::command]
+pub fn mini_ready(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != crate::mini::MINI_WINDOW {
+        return Err("Solo para el mezclador pequeño.".into());
+    }
+    if !MINI_WIDTH.contains(&width) || !MINI_HEIGHT.contains(&height) {
+        return Err("Tamaño no válido.".into());
+    }
+    crate::mini::show(window.app_handle(), width, height);
+    Ok(())
+}
+
+/// "Abrir Mixer" en el mezclador pequeño.
+#[tauri::command]
+pub fn mini_open_main(app: tauri::AppHandle) {
+    crate::mini::hide(&app);
+    crate::tray::show_main(&app);
+}
+
+/// La X del mezclador pequeño (o Esc).
+#[tauri::command]
+pub fn mini_close(app: tauri::AppHandle) {
+    crate::mini::hide(&app);
 }

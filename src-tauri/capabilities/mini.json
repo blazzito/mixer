@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mini",
+  "description": "Permisos del mezclador pequeño: leer el estado, cambiar volumen y silencio del Maestro y los canales, y mostrarse u ocultarse. Nada más.",
+  "windows": ["mini"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-state",
+    "allow-set-master",
+    "allow-set-channel-volume",
+    "allow-set-channel-mute",
+    "allow-mini-ready",
+    "allow-mini-open-main",
+    "allow-mini-close"
+  ]
+}
