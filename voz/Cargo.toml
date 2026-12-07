@@ -1,0 +1,28 @@
+# Mejorar voz: el efecto de audio (APO) que Windows carga en el micrófono.
+# Espacio de trabajo aparte de la app (src-tauri), con tres piezas:
+# - dsp:   el procesamiento de la voz, Rust seguro y con pruebas.
+# - apo:   la DLL que carga el motor de audio de Windows (audiodg.exe).
+# - setup: el ayudante que instala o quita el efecto (pide administrador).
+
+[workspace]
+members = ["dsp", "apo", "setup"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+voz-dsp = { path = "dsp" }
+windows = "0.62"
+windows-core = "0.62"
+windows-registry = "0.6"
+
+[profile.release]
+# La DLL atrapa los pánicos en el límite COM (catch_unwind): no se aborta,
+# porque abortar tumbaría el audio de todo el equipo.
+panic = "unwind"
+lto = true
+codegen-units = 1

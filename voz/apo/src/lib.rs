@@ -1,0 +1,817 @@
+//! Mixer Voz: el efecto de audio (APO) de "Mejorar voz".
+//!
+//! Windows carga esta DLL dentro de su motor de audio (`audiodg.exe`) y le
+//! pasa el audio del micrófono cada ~10 ms. Aquí solo está la capa COM: el
+//! procesamiento vive en `voz-dsp`, en Rust seguro.
+//!
+//! Reglas (un fallo aquí afecta al audio de todo el equipo):
+//! - Ante cualquier problema el audio pasa tal cual: nunca se corta.
+//! - Ningún pánico sale de la DLL: [`guard`] los atrapa en cada entrada.
+//! - En tiempo real (`APOProcess`) no se reserva memoria ni se bloquea: el
+//!   estado se toma con `try_lock` y, si está ocupado, el audio pasa tal cual.
+//! - Los ajustes del registro se acotan antes de usarlos.
+//!
+//! Todo el `unsafe` del efecto está en este archivo y en `agg.rs` (la
+//! agregación COM), con su `// SAFETY:`.
+
+#![allow(non_snake_case)]
+
+mod agg;
+
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+
+use voz_dsp::HighPass;
+use voz_dsp::ids;
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, HANDLE,
+    S_FALSE,
+};
+use windows::Win32::Media::Audio::Apo::{
+    APO_CONNECTION_DESCRIPTOR, APO_CONNECTION_PROPERTY, APO_FLAG_DEFAULT, APO_REG_PROPERTIES,
+    APOERR_ALREADY_INITIALIZED, APOERR_ALREADY_UNLOCKED, APOERR_APO_LOCKED,
+    APOERR_FORMAT_NOT_SUPPORTED, APOERR_NUM_CONNECTIONS_INVALID, APOInitBaseStruct, BUFFER_SILENT,
+    BUFFER_VALID, IAudioMediaType, IAudioProcessingObject, IAudioProcessingObject_Impl,
+    IAudioProcessingObjectConfiguration, IAudioProcessingObjectConfiguration_Impl,
+    IAudioProcessingObjectRT, IAudioProcessingObjectRT_Impl, IAudioSystemEffects_Impl,
+    IAudioSystemEffects2, IAudioSystemEffects2_Impl, UNCOMPRESSEDAUDIOFORMAT,
+};
+use windows::Win32::System::Com::{CoTaskMemAlloc, IClassFactory, IClassFactory_Impl};
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
+
+/// Debe coincidir con [`ids::APO_CLSID`] (lo comprueba una prueba).
+const CLSID_MIXER_VOZ: GUID = GUID::from_u128(0x52b6a394_98d5_4283_8d42_3d8747995951);
+
+/// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: muestras en coma flotante.
+const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+/// Diagnóstico de la prueba de concepto: anota en `%TEMP%\mixer-voz.log`
+/// del motor de audio (LocalService) lo que pide Windows. Nunca en tiempo
+/// real, salvo el primer APOProcess. Se quitará al terminar la fase 1.
+fn diag(message: &str) {
+    use std::io::Write;
+    let _ = catch_unwind(|| {
+        let path = std::env::temp_dir().join("mixer-voz.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let pid = std::process::id();
+            let _ = writeln!(file, "[{pid}] {message}");
+        }
+    });
+}
+
+fn describe(media: &IAudioMediaType) -> String {
+    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+    // SAFETY: `f` es un destino válido.
+    match unsafe { media.GetUncompressedAudioFormat(&mut f) } {
+        Ok(()) => format!(
+            "tipo={:?} canales={} contenedor={}B bits={} hz={} mascara={:#x}",
+            f.guidFormatType,
+            f.dwSamplesPerFrame,
+            f.dwBytesPerSampleContainer,
+            f.dwValidBitsPerSample,
+            f.fFramesPerSecond,
+            f.dwChannelMask
+        ),
+        Err(e) => format!("(sin formato: {e})"),
+    }
+}
+
+/// Ejecuta `f` sin dejar que un pánico cruce a Windows.
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+// --- Entrada de la DLL --------------------------------------------------------
+
+/// Windows pide la fábrica del efecto.
+///
+/// # Safety
+/// COM la llama con punteros válidos o nulos (los nulos se rechazan).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DllGetClassObject(
+    rclsid: *const GUID,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    guard(E_FAIL, || {
+        if rclsid.is_null() || riid.is_null() || ppv.is_null() {
+            return E_POINTER;
+        }
+        // SAFETY: no son nulos y apuntan a GUID de quien llama.
+        let (clsid, iid) = unsafe { (*rclsid, *riid) };
+        diag(&format!("DllGetClassObject clsid={clsid:?} iid={iid:?}"));
+        // SAFETY: `ppv` no es nulo y COM lo da para escribir la respuesta.
+        unsafe { *ppv = std::ptr::null_mut() };
+        if clsid != CLSID_MIXER_VOZ {
+            diag("  -> CLASS_E_CLASSNOTAVAILABLE");
+            return CLASS_E_CLASSNOTAVAILABLE;
+        }
+        let factory: IClassFactory = Factory.into();
+        // SAFETY: `riid` y `ppv` no son nulos; `query` deja en `ppv` la
+        // interfaz pedida (con su referencia) o nulo.
+        let hr = unsafe { factory.query(riid, ppv) };
+        diag(&format!("  -> {hr:?}"));
+        hr
+    })
+}
+
+/// La DLL no se descarga mientras el motor de audio viva: es lo seguro.
+#[unsafe(no_mangle)]
+pub extern "system" fn DllCanUnloadNow() -> HRESULT {
+    S_FALSE
+}
+
+#[implement(IClassFactory)]
+struct Factory;
+
+impl IClassFactory_Impl for Factory_Impl {
+    fn CreateInstance(
+        &self,
+        outer: Ref<IUnknown>,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> Result<()> {
+        guard(Err(E_FAIL.into()), || {
+            if riid.is_null() || ppv.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: `ppv` no es nulo (comprobado arriba).
+            unsafe { *ppv = std::ptr::null_mut() };
+            // SAFETY: `riid` no es nulo (comprobado arriba).
+            let iid = unsafe { *riid };
+            diag(&format!(
+                "CreateInstance iid={iid:?} exterior={}",
+                outer.is_some()
+            ));
+            let apo: IAudioProcessingObject = VozApo::default().into();
+            let Some(outer) = outer.as_ref() else {
+                // SAFETY: `riid` y `ppv` no son nulos.
+                return unsafe { apo.query(riid, ppv) }.ok();
+            };
+            // Agregado (así lo crea el motor de audio): COM exige que se
+            // pida IUnknown y se entrega el IUnknown no delegante.
+            if iid != IUnknown::IID {
+                return Err(CLASS_E_NOAGGREGATION.into());
+            }
+            // SAFETY: `outer` es el IUnknown del exterior, que nos contiene
+            // y vive más que nosotros; `ppv` no es nulo.
+            unsafe { *ppv = agg::create(outer.as_raw(), apo)? };
+            Ok(())
+        })
+    }
+
+    fn LockServer(&self, _lock: BOOL) -> Result<()> {
+        Ok(())
+    }
+}
+
+// --- El efecto ------------------------------------------------------------------
+
+#[derive(Default)]
+struct State {
+    initialized: bool,
+    locked: Option<Locked>,
+}
+
+/// Lo que se prepara en `LockForProcess`, fuera del tiempo real.
+struct Locked {
+    channels: usize,
+    max_frames: usize,
+    filter: HighPass,
+    logged: bool,
+}
+
+#[implement(
+    IAudioProcessingObject,
+    IAudioProcessingObjectRT,
+    IAudioProcessingObjectConfiguration,
+    IAudioSystemEffects2
+)]
+#[derive(Default)]
+struct VozApo {
+    state: Mutex<State>,
+}
+
+impl VozApo {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// El formato del flujo, si es uno que el efecto sabe procesar: coma
+/// flotante de 32 bits, de 1 a 32 canales.
+fn float_format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
+    let mut format = UNCOMPRESSEDAUDIOFORMAT::default();
+    // SAFETY: `format` es un destino válido del tamaño que espera Windows.
+    unsafe { media.GetUncompressedAudioFormat(&mut format) }.ok()?;
+    let ok = format.guidFormatType == SUBTYPE_FLOAT
+        && format.dwBytesPerSampleContainer == 4
+        && format.dwValidBitsPerSample == 32
+        && (1..=32).contains(&format.dwSamplesPerFrame)
+        && format.fFramesPerSecond.is_finite()
+        && format.fFramesPerSecond > 0.0;
+    ok.then_some(format)
+}
+
+/// Frecuencia de corte guardada por el ayudante (acotada), o la de siempre.
+fn cutoff_hz() -> f32 {
+    let saved = windows_registry::LOCAL_MACHINE
+        .open(ids::SETTINGS_KEY)
+        .and_then(|key| key.get_u32(ids::CUTOFF_VALUE));
+    ids::clamp_cutoff(saved.unwrap_or(ids::DEFAULT_CUTOFF_HZ)) as f32
+}
+
+/// UTF-16 terminado en cero, recortado al tamaño del campo.
+fn wide<const N: usize>(text: &str) -> [u16; N] {
+    let mut out = [0u16; N];
+    for (slot, unit) in out.iter_mut().zip(text.encode_utf16().take(N - 1)) {
+        *slot = unit;
+    }
+    out
+}
+
+impl IAudioProcessingObject_Impl for VozApo_Impl {
+    fn Reset(&self) -> Result<()> {
+        guard(Ok(()), || {
+            if let Some(locked) = self.state().locked.as_mut() {
+                locked.filter.reset();
+            }
+            Ok(())
+        })
+    }
+
+    fn GetLatency(&self) -> Result<i64> {
+        Ok(0)
+    }
+
+    fn GetRegistrationProperties(&self) -> Result<*mut APO_REG_PROPERTIES> {
+        guard(Err(E_FAIL.into()), || {
+            diag("GetRegistrationProperties");
+            let props = APO_REG_PROPERTIES {
+                clsid: CLSID_MIXER_VOZ,
+                Flags: APO_FLAG_DEFAULT,
+                szFriendlyName: wide("Mixer Voz"),
+                szCopyrightInfo: wide("Mixer (MIT)"),
+                u32MajorVersion: 1,
+                u32MinorVersion: 0,
+                u32MinInputConnections: 1,
+                u32MaxInputConnections: 1,
+                u32MinOutputConnections: 1,
+                u32MaxOutputConnections: 1,
+                u32MaxInstances: u32::MAX,
+                u32NumAPOInterfaces: 1,
+                iidAPOInterfaceList: [IAudioProcessingObject::IID],
+            };
+            // SAFETY: memoria de COM del tamaño exacto; quien llama la libera
+            // con CoTaskMemFree. Se escribe entera antes de devolverla.
+            unsafe {
+                let ptr =
+                    CoTaskMemAlloc(size_of::<APO_REG_PROPERTIES>()).cast::<APO_REG_PROPERTIES>();
+                if ptr.is_null() {
+                    return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+                }
+                ptr.write(props);
+                Ok(ptr)
+            }
+        })
+    }
+
+    fn Initialize(&self, size: u32, data: *const u8) -> Result<()> {
+        guard(Err(E_FAIL.into()), || {
+            diag(&format!("Initialize size={size}"));
+            if data.is_null() || (size as usize) < size_of::<APOInitBaseStruct>() {
+                diag("  -> E_INVALIDARG");
+                return Err(E_INVALIDARG.into());
+            }
+            let mut state = self.state();
+            if state.initialized {
+                return Err(APOERR_ALREADY_INITIALIZED.into());
+            }
+            state.initialized = true;
+            Ok(())
+        })
+    }
+
+    fn IsInputFormatSupported(
+        &self,
+        _opposite: Ref<IAudioMediaType>,
+        requested: Ref<IAudioMediaType>,
+    ) -> Result<IAudioMediaType> {
+        guard(Err(E_FAIL.into()), || {
+            let requested = requested.ok()?;
+            let ok = float_format(requested).is_some();
+            diag(&format!(
+                "IsFormatSupported {} -> {}",
+                describe(requested),
+                if ok { "S_OK" } else { "NO" }
+            ));
+            match ok {
+                true => Ok(requested.clone()),
+                false => Err(APOERR_FORMAT_NOT_SUPPORTED.into()),
+            }
+        })
+    }
+
+    fn IsOutputFormatSupported(
+        &self,
+        opposite: Ref<IAudioMediaType>,
+        requested: Ref<IAudioMediaType>,
+    ) -> Result<IAudioMediaType> {
+        self.IsInputFormatSupported(opposite, requested)
+    }
+
+    fn GetInputChannelCount(&self) -> Result<u32> {
+        guard(Ok(0), || {
+            Ok(self
+                .state()
+                .locked
+                .as_ref()
+                .map_or(0, |l| l.channels as u32))
+        })
+    }
+}
+
+impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
+    fn LockForProcess(
+        &self,
+        inputs: u32,
+        input: *const *const APO_CONNECTION_DESCRIPTOR,
+        outputs: u32,
+        output: *const *const APO_CONNECTION_DESCRIPTOR,
+    ) -> Result<()> {
+        let result = guard(Err(E_FAIL.into()), || {
+            diag(&format!("LockForProcess in={inputs} out={outputs}"));
+            if inputs != 1 || outputs != 1 || input.is_null() || output.is_null() {
+                return Err(APOERR_NUM_CONNECTIONS_INVALID.into());
+            }
+            // SAFETY: Windows da una lista de `inputs`/`outputs` (= 1)
+            // punteros a descriptores válidos durante esta llamada.
+            let (input, output) = unsafe { (*input, *output) };
+            if input.is_null() || output.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: no son nulos y apuntan a descriptores de Windows.
+            let (input, output) = unsafe { (&*input, &*output) };
+            let (Some(in_media), Some(out_media)) = (&*input.pFormat, &*output.pFormat) else {
+                return Err(E_POINTER.into());
+            };
+            diag(&format!(
+                "  entrada {} max={} / salida {} max={}",
+                describe(in_media),
+                input.u32MaxFrameCount,
+                describe(out_media),
+                output.u32MaxFrameCount
+            ));
+            let (Some(in_fmt), Some(out_fmt)) = (float_format(in_media), float_format(out_media))
+            else {
+                return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
+            };
+            if in_fmt.dwSamplesPerFrame != out_fmt.dwSamplesPerFrame
+                || in_fmt.fFramesPerSecond != out_fmt.fFramesPerSecond
+                || output.u32MaxFrameCount < input.u32MaxFrameCount
+            {
+                return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
+            }
+            let channels = in_fmt.dwSamplesPerFrame as usize;
+            let filter = HighPass::new(in_fmt.fFramesPerSecond, channels, cutoff_hz())
+                .ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
+            let mut state = self.state();
+            if state.locked.is_some() {
+                return Err(APOERR_APO_LOCKED.into());
+            }
+            state.locked = Some(Locked {
+                channels,
+                max_frames: input.u32MaxFrameCount as usize,
+                filter,
+                logged: false,
+            });
+            Ok(())
+        });
+        diag(&format!("  LockForProcess -> {result:?}"));
+        result
+    }
+
+    fn UnlockForProcess(&self) -> Result<()> {
+        guard(Ok(()), || match self.state().locked.take() {
+            Some(_) => Ok(()),
+            None => Err(APOERR_ALREADY_UNLOCKED.into()),
+        })
+    }
+}
+
+impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
+    fn APOProcess(
+        &self,
+        inputs: u32,
+        input: *const *const APO_CONNECTION_PROPERTY,
+        outputs: u32,
+        output: *mut *mut APO_CONNECTION_PROPERTY,
+    ) {
+        guard((), || {
+            if inputs != 1 || outputs != 1 || input.is_null() || output.is_null() {
+                return;
+            }
+            // SAFETY: Windows da un puntero válido a cada conexión (1 y 1)
+            // durante esta llamada; se comprueban los nulos.
+            let (input, output) = unsafe { (*input, *output) };
+            if input.is_null() || output.is_null() {
+                return;
+            }
+            // SAFETY: no son nulos; Windows no los usa mientras procesamos.
+            let (input, output) = unsafe { (&*input, &mut *output) };
+            // Sin bloquear: si el estado está ocupado no hay filtro esta vez.
+            let mut state = self.state.try_lock().ok();
+            let locked = state.as_mut().and_then(|s| s.locked.as_mut());
+            let Some(locked) = locked else {
+                return;
+            };
+            if !locked.logged {
+                locked.logged = true;
+                diag(&format!(
+                    "APOProcess primero: cuadros={}",
+                    input.u32ValidFrameCount
+                ));
+            }
+            let frames = (input.u32ValidFrameCount as usize).min(locked.max_frames);
+            let len = frames * locked.channels;
+            output.u32ValidFrameCount = frames as u32;
+            if input.u32BufferFlags == BUFFER_SILENT {
+                output.u32BufferFlags = BUFFER_SILENT;
+                locked.filter.reset();
+                return;
+            }
+            output.u32BufferFlags = BUFFER_VALID;
+            if input.pBuffer == 0 || output.pBuffer == 0 || len == 0 {
+                return;
+            }
+            // SAFETY: los búferes de Windows tienen al menos `max_frames`
+            // cuadros de `channels` muestras f32 (lo dijo en LockForProcess)
+            // y `frames` está acotado a eso. Si son distintos no se pisan
+            // (el efecto no se declaró "en el sitio").
+            unsafe {
+                let out = std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, len);
+                if input.pBuffer != output.pBuffer {
+                    let src = std::slice::from_raw_parts(input.pBuffer as *const f32, len);
+                    out.copy_from_slice(src);
+                }
+                locked.filter.process(out);
+            }
+        });
+    }
+
+    fn CalcInputFrames(&self, frames: u32) -> u32 {
+        frames
+    }
+
+    fn CalcOutputFrames(&self, frames: u32) -> u32 {
+        frames
+    }
+}
+
+impl IAudioSystemEffects_Impl for VozApo_Impl {}
+
+impl IAudioSystemEffects2_Impl for VozApo_Impl {
+    /// Sin efectos que Windows deba mostrar o controlar.
+    fn GetEffectsList(&self, ids: *mut *mut GUID, count: *mut u32, _event: HANDLE) -> Result<()> {
+        if ids.is_null() || count.is_null() {
+            return Err(E_POINTER.into());
+        }
+        // SAFETY: no son nulos y Windows los da para escribir la respuesta.
+        unsafe {
+            *ids = std::ptr::null_mut();
+            *count = 0;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Media::Audio::Apo::{
+        APO_CONNECTION_BUFFER_TYPE_ALLOCATED, IAudioMediaType_Impl, IAudioSystemEffects,
+    };
+    use windows::Win32::Media::Audio::WAVEFORMATEX;
+    use windows::Win32::System::Com::CoTaskMemFree;
+
+    #[test]
+    fn el_clsid_coincide_con_el_del_ayudante() {
+        let text = ids::APO_CLSID.trim_matches(['{', '}']);
+        assert_eq!(GUID::try_from(text).unwrap(), CLSID_MIXER_VOZ);
+    }
+
+    #[test]
+    fn la_interfaz_registrada_es_la_del_efecto() {
+        let text = ids::APO_INTERFACE.trim_matches(['{', '}']);
+        assert_eq!(GUID::try_from(text).unwrap(), IAudioProcessingObject::IID);
+    }
+
+    #[test]
+    fn nombres_recortados_y_terminados_en_cero() {
+        let name: [u16; 4] = wide("Mixer Voz");
+        assert_eq!(name, [b'M' as u16, b'i' as u16, b'x' as u16, 0]);
+    }
+
+    /// Lo que haría el motor de audio: formato de prueba hecho a mano.
+    #[implement(IAudioMediaType)]
+    struct FakeType(UNCOMPRESSEDAUDIOFORMAT);
+
+    impl IAudioMediaType_Impl for FakeType_Impl {
+        fn IsCompressedFormat(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+        fn IsEqual(&self, _other: Ref<IAudioMediaType>) -> Result<u32> {
+            Ok(0)
+        }
+        fn GetAudioFormat(&self) -> *mut WAVEFORMATEX {
+            std::ptr::null_mut()
+        }
+        fn GetUncompressedAudioFormat(&self, out: *mut UNCOMPRESSEDAUDIOFORMAT) -> Result<()> {
+            // SAFETY: el efecto pasa un destino válido.
+            unsafe { *out = self.0 };
+            Ok(())
+        }
+    }
+
+    fn media(float: bool, channels: u32) -> IAudioMediaType {
+        FakeType(UNCOMPRESSEDAUDIOFORMAT {
+            guidFormatType: if float { SUBTYPE_FLOAT } else { GUID::zeroed() },
+            dwSamplesPerFrame: channels,
+            dwBytesPerSampleContainer: if float { 4 } else { 2 },
+            dwValidBitsPerSample: if float { 32 } else { 16 },
+            fFramesPerSecond: 48_000.0,
+            dwChannelMask: 3,
+        })
+        .into()
+    }
+
+    fn descriptor(media: &IAudioMediaType, frames: u32) -> APO_CONNECTION_DESCRIPTOR {
+        APO_CONNECTION_DESCRIPTOR {
+            Type: APO_CONNECTION_BUFFER_TYPE_ALLOCATED,
+            pBuffer: 0,
+            u32MaxFrameCount: frames,
+            pFormat: std::mem::ManuallyDrop::new(Some(media.clone())),
+            u32Signature: 0,
+        }
+    }
+
+    fn create() -> IAudioProcessingObject {
+        let factory: IClassFactory = Factory.into();
+        // SAFETY: llamada COM normal, sin agregación.
+        unsafe { factory.CreateInstance(None) }.unwrap()
+    }
+
+    fn lock(apo: &IAudioProcessingObject, float: bool) -> Result<()> {
+        let format = media(float, 2);
+        let mut input = descriptor(&format, 480);
+        let mut output = descriptor(&format, 480);
+        let ins = [&raw const input];
+        let outs = [&raw const output];
+        let config: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
+        // SAFETY: listas de 1 descriptor válido durante la llamada.
+        let result = unsafe { config.LockForProcess(&ins, &outs) };
+        // SAFETY: cada descriptor se suelta una sola vez.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut input.pFormat);
+            std::mem::ManuallyDrop::drop(&mut output.pFormat);
+        }
+        result
+    }
+
+    fn process(apo: &IAudioProcessingObject, input: &[f32], out: &mut [f32], silent: bool) -> u32 {
+        let rt: IAudioProcessingObjectRT = apo.cast().unwrap();
+        let input = APO_CONNECTION_PROPERTY {
+            pBuffer: input.as_ptr() as usize,
+            u32ValidFrameCount: (input.len() / 2) as u32,
+            u32BufferFlags: if silent { BUFFER_SILENT } else { BUFFER_VALID },
+            u32Signature: 0,
+        };
+        let mut output = APO_CONNECTION_PROPERTY {
+            pBuffer: out.as_mut_ptr() as usize,
+            ..Default::default()
+        };
+        let ins = [&raw const input];
+        let mut outs = [&raw mut output];
+        // SAFETY: búferes de prueba del tamaño anunciado.
+        unsafe { rt.APOProcess(1, ins.as_ptr(), 1, outs.as_mut_ptr()) };
+        output.u32ValidFrameCount
+    }
+
+    #[test]
+    fn se_crea_y_responde_como_un_efecto_de_windows() {
+        let apo = create();
+        // Todas las interfaces que pide el motor de audio.
+        assert!(apo.cast::<IAudioProcessingObjectRT>().is_ok());
+        assert!(apo.cast::<IAudioProcessingObjectConfiguration>().is_ok());
+        assert!(apo.cast::<IAudioSystemEffects>().is_ok());
+        assert!(apo.cast::<IAudioSystemEffects2>().is_ok());
+
+        // SAFETY: devuelve memoria de COM que se libera aquí.
+        unsafe {
+            let props = apo.GetRegistrationProperties().unwrap();
+            assert_eq!((*props).clsid, CLSID_MIXER_VOZ);
+            assert_eq!((*props).iidAPOInterfaceList[0], IAudioProcessingObject::IID);
+            CoTaskMemFree(Some(props as *const c_void));
+        }
+
+        let init = APOInitBaseStruct {
+            cbSize: size_of::<APOInitBaseStruct>() as u32,
+            clsid: CLSID_MIXER_VOZ,
+        };
+        // SAFETY: `init` vive durante las llamadas y se lee como bytes.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(
+                (&raw const init).cast::<u8>(),
+                size_of::<APOInitBaseStruct>(),
+            );
+            assert!(apo.Initialize(&bytes[..4]).is_err(), "demasiado corto");
+            apo.Initialize(bytes).unwrap();
+            assert!(apo.Initialize(bytes).is_err(), "solo una vez");
+        }
+    }
+
+    #[test]
+    fn solo_acepta_coma_flotante() {
+        let apo = create();
+        // SAFETY: llamadas COM con formatos válidos.
+        unsafe {
+            assert!(apo.IsInputFormatSupported(None, &media(true, 2)).is_ok());
+            assert!(apo.IsInputFormatSupported(None, &media(false, 2)).is_err());
+            assert!(apo.IsOutputFormatSupported(None, &media(true, 1)).is_ok());
+        }
+        assert!(lock(&apo, false).is_err());
+    }
+
+    #[test]
+    fn filtra_el_audio_y_respeta_el_silencio() {
+        let apo = create();
+        lock(&apo, true).unwrap();
+        assert!(lock(&apo, true).is_err(), "no se bloquea dos veces");
+        // SAFETY: llamada COM normal.
+        assert_eq!(unsafe { apo.GetInputChannelCount() }.unwrap(), 2);
+
+        // Continua (0,5) en estéreo: el filtro de graves la quita.
+        let input = vec![0.5_f32; 960];
+        let mut out = vec![9.0_f32; 960];
+        for _ in 0..100 {
+            assert_eq!(process(&apo, &input, &mut out, false), 480);
+        }
+        assert!(out.iter().all(|s| s.abs() < 1e-3), "{}", out[0]);
+
+        // Silencio: se marca como silencio y no se toca nada más.
+        let mut out = vec![7.0_f32; 960];
+        assert_eq!(process(&apo, &input, &mut out, true), 480);
+
+        // Más cuadros de los anunciados: se acota, no se sale del búfer.
+        let big = vec![0.1_f32; 2_000];
+        let mut out = vec![0.0_f32; 2_000];
+        assert_eq!(process(&apo, &big, &mut out, false), 480);
+        assert!(out[960..].iter().all(|s| *s == 0.0));
+
+        let config: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
+        // SAFETY: llamadas COM normales.
+        unsafe {
+            config.UnlockForProcess().unwrap();
+            assert!(config.UnlockForProcess().is_err());
+        }
+    }
+
+    #[test]
+    fn sin_bloquear_el_audio_pasa_sin_tocar() {
+        let apo = create();
+        let input = vec![0.5_f32; 960];
+        let mut out = vec![3.0_f32; 960];
+        assert_eq!(process(&apo, &input, &mut out, false), 0);
+        assert!(out.iter().all(|s| *s == 3.0));
+    }
+
+    #[test]
+    fn la_dll_solo_entrega_su_propio_efecto() {
+        let mut ppv = std::ptr::null_mut();
+        let other = GUID::zeroed();
+        // SAFETY: punteros válidos de prueba.
+        unsafe {
+            let hr = DllGetClassObject(&other, &IClassFactory::IID, &mut ppv);
+            assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
+            assert!(ppv.is_null());
+            let hr = DllGetClassObject(&CLSID_MIXER_VOZ, &IClassFactory::IID, &mut ppv);
+            assert!(hr.is_ok() && !ppv.is_null());
+            drop(IClassFactory::from_raw(ppv));
+            assert_eq!(
+                DllGetClassObject(std::ptr::null(), &IClassFactory::IID, &mut ppv),
+                E_POINTER
+            );
+        }
+    }
+
+    /// Exterior de prueba: delega todo al interior y cuenta referencias,
+    /// como haría el motor de audio.
+    mod outer {
+        use super::*;
+        use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+        use windows::core::IUnknown_Vtbl;
+
+        pub static INNER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+        pub static REFS: AtomicU32 = AtomicU32::new(1);
+
+        unsafe extern "system" fn query(
+            _: *mut c_void,
+            iid: *const GUID,
+            out: *mut *mut c_void,
+        ) -> HRESULT {
+            let inner = INNER.load(Ordering::SeqCst);
+            // SAFETY: `inner` es el IUnknown no delegante, vivo en la prueba.
+            unsafe { ((**inner.cast::<*const IUnknown_Vtbl>()).QueryInterface)(inner, iid, out) }
+        }
+        unsafe extern "system" fn add_ref(_: *mut c_void) -> u32 {
+            REFS.fetch_add(1, Ordering::SeqCst) + 1
+        }
+        unsafe extern "system" fn release(_: *mut c_void) -> u32 {
+            REFS.fetch_sub(1, Ordering::SeqCst) - 1
+        }
+        pub static VTBL: IUnknown_Vtbl = IUnknown_Vtbl {
+            QueryInterface: query,
+            AddRef: add_ref,
+            Release: release,
+        };
+        #[repr(C)]
+        pub struct Outer(pub &'static IUnknown_Vtbl);
+    }
+
+    #[test]
+    fn funciona_agregado_como_lo_crea_windows() {
+        use std::sync::atomic::Ordering;
+        let mut fake = outer::Outer(&outer::VTBL);
+        let outer_ptr = (&raw mut fake).cast::<c_void>();
+        // SAFETY: `fake` es un IUnknown válido mientras dura la prueba.
+        let outer_unknown = unsafe { IUnknown::from_raw_borrowed(&outer_ptr) }.unwrap();
+
+        let factory: IClassFactory = Factory.into();
+        // Pedir otra cosa que IUnknown estando agregado es un error de COM.
+        // SAFETY: llamadas COM con punteros válidos.
+        unsafe {
+            let mut ppv = std::ptr::null_mut();
+            let wrong = (factory.vtable().CreateInstance)(
+                factory.as_raw(),
+                outer_unknown.as_raw(),
+                &IAudioProcessingObject::IID,
+                &mut ppv,
+            );
+            assert!(wrong.is_err() && ppv.is_null());
+        }
+        let mut inner = std::ptr::null_mut();
+        // SAFETY: como arriba.
+        unsafe {
+            (factory.vtable().CreateInstance)(
+                factory.as_raw(),
+                outer_ptr,
+                &IUnknown::IID,
+                &mut inner,
+            )
+            .ok()
+            .unwrap();
+        }
+        assert!(!inner.is_null());
+        outer::INNER.store(inner, Ordering::SeqCst);
+
+        // Pedir el efecto al IUnknown interior; las referencias van al exterior.
+        let before = outer::REFS.load(Ordering::SeqCst);
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `inner` es el IUnknown no delegante.
+        unsafe {
+            let unknown = IUnknown::from_raw_borrowed(&inner).unwrap();
+            unknown
+                .query(&IAudioProcessingObject::IID, &mut raw)
+                .ok()
+                .unwrap();
+        }
+        assert_eq!(outer::REFS.load(Ordering::SeqCst), before + 1);
+        // SAFETY: `raw` es una interfaz con una referencia (del exterior).
+        let apo = unsafe { IAudioProcessingObject::from_raw(raw) };
+
+        // Todo el camino del motor de audio, a través del contenedor.
+        assert!(apo.cast::<IAudioSystemEffects>().is_ok());
+        lock(&apo, true).unwrap();
+        let input = vec![0.5_f32; 960];
+        let mut out = vec![9.0_f32; 960];
+        for _ in 0..100 {
+            assert_eq!(process(&apo, &input, &mut out, false), 480);
+        }
+        assert!(out.iter().all(|s| s.abs() < 1e-3));
+        drop(apo);
+        assert_eq!(
+            outer::REFS.load(Ordering::SeqCst),
+            before,
+            "referencias en equilibrio"
+        );
+
+        // El exterior suelta el interior: se libera el contenedor.
+        // SAFETY: última referencia del IUnknown no delegante.
+        unsafe { drop(IUnknown::from_raw(inner)) };
+    }
+}

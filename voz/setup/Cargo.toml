@@ -1,0 +1,22 @@
+[package]
+name = "mixer-voz-setup"
+description = "Instala o quita el efecto Mejorar voz en un micrófono (pide administrador)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+voz-dsp.workspace = true
+windows-registry.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",        # abrir el micrófono para comprobar
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage", # PROPVARIANT (IMMDevice::Activate)
+    "Win32_System_Services",    # reiniciar el audio de Windows
+    "Win32_System_Variant",     # lo pide IMMDevice::Activate
+]

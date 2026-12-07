@@ -1,0 +1,25 @@
+[package]
+name = "mixer-voz"
+description = "Efecto de audio (APO) de Mejorar voz: lo carga el motor de audio de Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+voz-dsp.workspace = true
+windows-core.workspace = true
+windows-registry.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",                  # WAVEFORMATEX (lo usa IAudioMediaType)
+    "Win32_Media_Audio_Apo",              # IAudioProcessingObject y compañía
+    "Win32_System_Com",                   # IClassFactory, CoTaskMemAlloc
+    "Win32_UI_Shell_PropertiesSystem",    # IPropertyStore (APOInitSystemEffects2)
+]
