@@ -108,12 +108,14 @@ pub struct MicHotkey {
     /// Sonido corto al silenciar y al activar.
     #[serde(default)]
     pub sound: bool,
-    /// Dónde sale el aviso en pantalla al silenciar o activar.
-    #[serde(default)]
-    pub osd: OsdPosition,
+    /// Posición del aviso en la 0.3.0 (ahora es general, en
+    /// `settings.osd`): se lee una vez para pasarla y ya no se guarda.
+    #[serde(default, rename = "osd", skip_serializing)]
+    pub legacy_osd: Option<OsdPosition>,
 }
 
-/// Posición del aviso en pantalla del atajo del micrófono.
+/// Posición de los avisos en pantalla. `Off` solo existe para leer configs
+/// de la 0.3.0 (se pasa a `OsdSettings::mic = false`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OsdPosition {
@@ -191,6 +193,29 @@ pub struct Settings {
     pub start_with_windows: bool,
     pub start_minimized: bool,
     pub theme: Theme,
+    /// Avisos en pantalla (atajo del micrófono y volumen del dial).
+    pub osd: OsdSettings,
+}
+
+/// Avisos en pantalla: dónde salen y cuáles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OsdSettings {
+    pub position: OsdPosition,
+    /// Al silenciar o activar el micrófono con su atajo.
+    pub mic: bool,
+    /// Al mover con el dial el canal marcado.
+    pub volume: bool,
+}
+
+impl Default for OsdSettings {
+    fn default() -> Self {
+        Self {
+            position: OsdPosition::BottomRight,
+            mic: true,
+            volume: true,
+        }
+    }
 }
 
 /// Cambio parcial de ajustes desde la ventana: solo lo que el usuario tocó.
@@ -202,6 +227,7 @@ pub struct SettingsPatch {
     pub start_with_windows: Option<bool>,
     pub start_minimized: Option<bool>,
     pub theme: Option<Theme>,
+    pub osd: Option<OsdSettings>,
 }
 
 impl SettingsPatch {
@@ -212,6 +238,7 @@ impl SettingsPatch {
                 .unwrap_or(current.start_with_windows),
             start_minimized: self.start_minimized.unwrap_or(current.start_minimized),
             theme: self.theme.unwrap_or(current.theme),
+            osd: self.osd.unwrap_or(current.osd),
         }
     }
 }
@@ -230,6 +257,7 @@ impl Default for Settings {
             start_with_windows: true,
             start_minimized: true,
             theme: Theme::Dark,
+            osd: OsdSettings::default(),
         }
     }
 }
@@ -452,6 +480,20 @@ impl Config {
         }
         self.mic_hotkey = hotkey;
         Ok(())
+    }
+
+    /// Pasa la posición del aviso de la 0.3.0 (dentro del atajo) a la opción
+    /// general. Devuelve `true` si había algo que pasar (hay que guardar).
+    pub fn fold_legacy_osd(&mut self) -> bool {
+        let Some(legacy) = self.mic_hotkey.as_mut().and_then(|h| h.legacy_osd.take()) else {
+            return false;
+        };
+        if legacy == OsdPosition::Off {
+            self.settings.osd.mic = false;
+        } else {
+            self.settings.osd.position = legacy;
+        }
+        true
     }
 
     /// Olvida un atajo del micrófono no válido (config editada a mano).
@@ -943,7 +985,7 @@ mod tests {
             shift: false,
             mode: MicHotkeyMode::Toggle,
             sound: false,
-            osd: OsdPosition::default(),
+            legacy_osd: None,
         };
         assert!(c.set_mic_hotkey(Some(hotkey(0x4D))).is_ok()); // M
         assert!(c.set_mic_hotkey(Some(hotkey(0x13))).is_ok()); // Pausa
@@ -964,6 +1006,30 @@ mod tests {
         assert!(c.mic_hotkey.is_none());
         let json = r#"{"key":77,"mode":"pushToTalk","otro":1}"#;
         assert!(serde_json::from_str::<MicHotkey>(json).is_err());
+    }
+
+    #[test]
+    fn el_aviso_de_la_0_3_pasa_a_la_opcion_general() {
+        let json = r#"{"key":77,"ctrl":true,"mode":"toggle","osd":"topCenter"}"#;
+        let mut c = Config {
+            mic_hotkey: Some(serde_json::from_str(json).unwrap()),
+            ..Config::default()
+        };
+        assert!(c.fold_legacy_osd());
+        assert_eq!(c.settings.osd.position, OsdPosition::TopCenter);
+        assert!(c.settings.osd.mic);
+        assert!(!c.fold_legacy_osd(), "solo una vez");
+        let hotkey = serde_json::to_string(&c.mic_hotkey).unwrap();
+        assert!(!hotkey.contains("osd"), "ya no se guarda en el atajo");
+
+        let json = r#"{"key":77,"ctrl":true,"mode":"toggle","osd":"off"}"#;
+        let mut c = Config {
+            mic_hotkey: Some(serde_json::from_str(json).unwrap()),
+            ..Config::default()
+        };
+        assert!(c.fold_legacy_osd());
+        assert!(!c.settings.osd.mic);
+        assert_eq!(c.settings.osd.position, OsdPosition::BottomRight);
     }
 
     #[test]

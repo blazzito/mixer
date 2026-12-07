@@ -15,6 +15,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Dial de volumen a un canal**: con el botón de perilla de un canal, el dial de tus audífonos o del teclado (las teclas de volumen) mueve ese canal en lugar del volumen de Windows. Otro clic lo devuelve al Maestro.
 - **Micrófono**: una columna con el micrófono predeterminado de Windows (se puede cambiar desde ahí), su volumen y silencio, un medidor, "Escuchar este dispositivo" y las apps que lo están usando, que se iluminan mientras reciben voz.
 - **Atajo del micrófono**: una tecla o combinación que tú eliges, con tres modos (pulsar para hablar, silenciar/activar y pulsar para silenciar), un sonido corto opcional y un aviso en pantalla que no quita el foco al juego.
+- **Avisos en pantalla**: al silenciar o activar el micrófono con el atajo, y al mover con el dial el volumen de un canal (el número grande y el canal debajo). No quitan el foco ni reciben clics; en Configuración se elige dónde salen y cuáles se muestran.
 - **Mezclador rápido**: un clic en el icono de la bandeja abre una ventanita junto a ella con el Maestro y los canales (volumen y silencio). Doble clic abre Mixer completo.
 - **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
 - **Medidores de nivel** por canal, del Maestro y del micrófono (solo mientras la ventana está visible).
@@ -58,6 +59,16 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 Windows recuerda, para cada app, en qué dispositivo de salida debe sonar y con qué volumen. Mixer no procesa el audio: cuando una app está en un canal, le asigna como salida el dispositivo del canal y pone el volumen de su sesión de audio en el del canal (0 si está en silencio). El Maestro es el volumen de Windows de la salida predeterminada, que Windows aplica encima. Al devolver una app a "Sin asignar", vuelve al dispositivo predeterminado y al 100 %.
 
 Si algo queda raro, **Restablecer audio de Windows...** devuelve todas las apps a la salida predeterminada de Windows.
+
+## Para mejorar tu micrófono
+
+Mixer no procesa el audio, así que no puede quitar ruido ni ecualizar el micrófono: para eso hace falta un filtro instalado en el sistema, y eso pide permisos de administrador. Si lo quieres, estas herramientas libres funcionan junto a Mixer sin problema:
+
+- [Equalizer APO](https://sourceforge.net/projects/equalizerapo/): un ecualizador para todo el sistema que también se aplica a micrófonos. Al instalarlo eliges en qué dispositivos actúa (y se reinicia el equipo).
+- [Peace](https://sourceforge.net/projects/peace-equalizer-apo-extension/): una interfaz gráfica para Equalizer APO, con preajustes y ecualizador visual.
+- [noise-suppression-for-voice](https://github.com/werman/noise-suppression-for-voice): supresión de ruido con RNNoise. Se carga como plugin VST dentro de Equalizer APO sobre el micrófono; su página explica cómo.
+
+Se instalan por separado y son proyectos de otros autores (con licencias GPL o similares); Mixer no los incluye ni los controla. Lo que configures en ellos se aplica al micrófono de Windows y Mixer sigue viendo y manejando ese mismo micrófono.
 
 ## Compilar desde el código
 

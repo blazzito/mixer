@@ -34,7 +34,7 @@ use crate::encode;
 use crate::logs;
 use crate::state::{
     self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded,
-    MicHotkey, MicHotkeyMode, OsdPosition, Settings, WindowState,
+    MicHotkey, MicHotkeyMode, OsdPosition, Settings, Theme, WindowState,
 };
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
@@ -95,6 +95,19 @@ pub trait UiSink: Send + 'static {
     fn mic_osd(&self, _muted: bool, _position: OsdPosition, _hold: bool) {}
     /// Quita el aviso (se soltó el atajo).
     fn mic_osd_hide(&self) {}
+    /// Aviso en pantalla del volumen de un canal (lo movió el dial).
+    fn volume_osd(&self, _view: VolumeOsd, _position: OsdPosition) {}
+}
+
+/// Lo que muestra el aviso de volumen. `name` es texto del usuario: la
+/// interfaz lo pinta como texto; `color` ya está validado (#rrggbb).
+#[derive(Debug, Clone, Serialize)]
+pub struct VolumeOsd {
+    pub name: String,
+    pub color: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub light: bool,
 }
 
 /// Peticiones de la interfaz.
@@ -601,6 +614,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
             engine.warnings.push(e.to_string());
         }
         if engine.config.drop_invalid_mic_hotkey() {
+            engine.mark_dirty();
+        }
+        if engine.config.fold_legacy_osd() {
+            // Config de la 0.3.0: la posición del aviso pasa a la opción general.
             engine.mark_dirty();
         }
         if let Err(e) = engine.sync_mic_hotkey() {
@@ -1165,16 +1182,17 @@ impl<'com, U: UiSink> Engine<'com, U> {
             if hotkey.sound {
                 beep::play(muted);
             }
-            if hotkey.osd != OsdPosition::Off {
+            let osd = self.config.settings.osd;
+            if osd.mic {
                 match hotkey.mode {
                     // Mantener: el aviso dura lo que dura la pulsación.
                     MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute if pressed => {
                         self.mic_osd_held = true;
-                        self.ui.mic_osd(muted, hotkey.osd, true);
+                        self.ui.mic_osd(muted, osd.position, true);
                     }
                     // Al soltar ya se ocultó arriba.
                     MicHotkeyMode::PushToTalk | MicHotkeyMode::PushToMute => {}
-                    MicHotkeyMode::Toggle => self.ui.mic_osd(muted, hotkey.osd, false),
+                    MicHotkeyMode::Toggle => self.ui.mic_osd(muted, osd.position, false),
                 }
             }
             self.emit_mic();
@@ -1194,6 +1212,21 @@ impl<'com, U: UiSink> Engine<'com, U> {
         self.apply_channel_volumes(&id);
         self.mark_dirty();
         self.emit_channel(&id);
+        let osd = self.config.settings.osd;
+        if osd.volume
+            && let Some(channel) = self.config.channel(&id)
+        {
+            self.ui.volume_osd(
+                VolumeOsd {
+                    name: channel.name.clone(),
+                    color: channel.color.clone(),
+                    volume: channel.volume,
+                    muted: channel.muted,
+                    light: self.config.settings.theme == Theme::Light,
+                },
+                osd.position,
+            );
+        }
     }
 
     /// Avisa a las ventanas (la grande y el mezclador pequeño) del volumen y

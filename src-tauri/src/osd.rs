@@ -1,5 +1,6 @@
-//! Aviso en pantalla del atajo del micrófono: "Micrófono silenciado" o
-//! "Micrófono activo" durante un momento, encima de todo (también de juegos
+//! Avisos en pantalla: el del atajo del micrófono ("Micrófono silenciado" o
+//! "Micrófono activo") y el del volumen del canal que mueve el dial (número
+//! grande y el nombre del canal). Salen durante un momento, encima de todo (también de juegos
 //! en pantalla completa en ventana; los de pantalla completa exclusiva no
 //! dejan dibujar encima).
 //!
@@ -26,22 +27,59 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
+use crate::engine::VolumeOsd;
 use crate::logs;
 use crate::state::OsdPosition;
 
 pub const OSD_WINDOW: &str = "osd";
 const OSD_SHOW: &str = "osd-show";
-const WIDTH: f64 = 236.0;
-const HEIGHT: f64 = 52.0;
+/// Tamaño (px lógicos) de cada aviso.
+const MIC_SIZE: (f64, f64) = (236.0, 52.0);
+const VOLUME_SIZE: (f64, f64) = (168.0, 104.0);
 /// Separación con el borde del área de trabajo.
 const MARGIN: f64 = 16.0;
 const VISIBLE_FOR: Duration = Duration::from_millis(1300);
 
+enum Notice {
+    /// Con `hold`, se queda hasta `Hide` (se mantiene el atajo).
+    Mic {
+        muted: bool,
+        hold: bool,
+    },
+    Volume(VolumeOsd),
+}
+
+impl Notice {
+    fn hold(&self) -> bool {
+        matches!(self, Self::Mic { hold: true, .. })
+    }
+
+    fn size(&self) -> (f64, f64) {
+        match self {
+            Self::Mic { .. } => MIC_SIZE,
+            Self::Volume(_) => VOLUME_SIZE,
+        }
+    }
+
+    fn payload(&self) -> serde_json::Value {
+        match self {
+            Self::Mic { muted, .. } => json!({ "kind": "mic", "muted": muted }),
+            Self::Volume(view) => json!({
+                "kind": "volume",
+                "name": view.name,
+                "color": view.color,
+                "volume": view.volume,
+                "muted": view.muted,
+                "light": view.light,
+            }),
+        }
+    }
+}
+
 enum Command {
     Show {
-        muted: bool,
+        notice: Notice,
         position: OsdPosition,
-        hold: bool,
     },
     Hide,
     /// La interfaz ya cargó y escucha `osd-show`.
@@ -70,14 +108,25 @@ fn post(app: &AppHandle, command: Command) {
     }
 }
 
-/// Muestra el aviso. Con `hold`, se queda hasta [`hide`].
+/// Muestra el aviso del micrófono. Con `hold`, se queda hasta [`hide`].
 pub fn show(app: &AppHandle, muted: bool, position: OsdPosition, hold: bool) {
     post(
         app,
         Command::Show {
-            muted,
+            notice: Notice::Mic { muted, hold },
             position,
-            hold,
+        },
+    );
+}
+
+/// Muestra el aviso de volumen de un canal (se va solo; cada paso del dial
+/// lo renueva).
+pub fn show_volume(app: &AppHandle, view: VolumeOsd, position: OsdPosition) {
+    post(
+        app,
+        Command::Show {
+            notice: Notice::Volume(view),
+            position,
         },
     );
 }
@@ -97,7 +146,7 @@ struct Worker {
     /// Para que el temporizador de un aviso breve avise al vencer.
     own: Sender<Command>,
     /// Lo que hay que mostrar en cuanto la interfaz esté lista.
-    pending: Option<(bool, OsdPosition, bool)>,
+    pending: Option<(Notice, OsdPosition)>,
     ready: bool,
     /// Cada aviso o `Hide` lo incrementa: solo vence el último.
     generation: u64,
@@ -117,12 +166,8 @@ impl Worker {
     fn run(mut self, rx: &mpsc::Receiver<Command>) {
         while let Ok(command) = rx.recv() {
             match command {
-                Command::Show {
-                    muted,
-                    position,
-                    hold,
-                } => {
-                    self.pending = Some((muted, position, hold));
+                Command::Show { notice, position } => {
+                    self.pending = Some((notice, position));
                     self.present_or_create();
                 }
                 Command::Hide => {
@@ -163,7 +208,7 @@ impl Worker {
         let built =
             WebviewWindowBuilder::new(&self.app, OSD_WINDOW, WebviewUrl::App("index.html".into()))
                 .title("Mixer")
-                .inner_size(WIDTH, HEIGHT)
+                .inner_size(MIC_SIZE.0, MIC_SIZE.1)
                 .resizable(false)
                 .decorations(false)
                 .transparent(true)
@@ -183,14 +228,14 @@ impl Worker {
     }
 
     fn present(&mut self, window: &WebviewWindow) {
-        let Some((muted, position, hold)) = self.pending.take() else {
+        let Some((notice, position)) = self.pending.take() else {
             return;
         };
-        self.place(window, position);
-        let _ = window.emit_to(OSD_WINDOW, OSD_SHOW, json!({ "muted": muted }));
+        self.place(window, position, notice.size());
+        let _ = window.emit_to(OSD_WINDOW, OSD_SHOW, notice.payload());
         let _ = window.show();
         self.generation += 1;
-        if hold {
+        if notice.hold() {
             return;
         }
         let generation = self.generation;
@@ -202,7 +247,12 @@ impl Worker {
     }
 
     /// En el monitor del cursor (donde suele estar el juego).
-    fn place(&self, window: &WebviewWindow, position: OsdPosition) {
+    fn place(
+        &self,
+        window: &WebviewWindow,
+        position: OsdPosition,
+        (width_l, height_l): (f64, f64),
+    ) {
         let app = &self.app;
         let monitor = app
             .cursor_position()
@@ -212,11 +262,11 @@ impl Worker {
         let Some(monitor) = monitor else {
             return;
         };
-        let _ = window.set_size(LogicalSize::new(WIDTH, HEIGHT));
+        let _ = window.set_size(LogicalSize::new(width_l, height_l));
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let w = (WIDTH * scale).round() as i32;
-        let h = (HEIGHT * scale).round() as i32;
+        let w = (width_l * scale).round() as i32;
+        let h = (height_l * scale).round() as i32;
         let margin = (MARGIN * scale).round() as i32;
         let (left, top) = (area.position.x, area.position.y);
         let (width, height) = (area.size.width as i32, area.size.height as i32);

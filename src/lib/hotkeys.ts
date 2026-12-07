@@ -7,7 +7,6 @@ export const OSD_POSITIONS: { value: OsdPosition; label: string }[] = [
   { value: "bottomRight", label: "Esquina" },
   { value: "topCenter", label: "Arriba" },
   { value: "bottomCenter", label: "Abajo" },
-  { value: "off", label: "No" },
 ];
 
 export const MODES: { value: MicHotkeyMode; label: string; hint: string }[] = [

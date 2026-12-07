@@ -51,6 +51,16 @@ export interface Settings {
   startWithWindows: boolean;
   startMinimized: boolean;
   theme: Theme;
+  /** Avisos en pantalla: dónde salen y cuáles. */
+  osd: OsdSettings;
+}
+
+export interface OsdSettings {
+  position: OsdPosition;
+  /** Al silenciar o activar el micrófono con su atajo. */
+  mic: boolean;
+  /** Al mover con el dial el canal marcado. */
+  volume: boolean;
 }
 
 /** Notas de la versión recién instalada (texto del release de GitHub). */
@@ -134,7 +144,12 @@ export type UpdateStatus =
 export type MicHotkeyMode = "pushToTalk" | "toggle" | "pushToMute";
 
 /** Dónde sale el aviso en pantalla del atajo del micrófono. */
-export type OsdPosition = "off" | "bottomRight" | "topCenter" | "bottomCenter";
+export type OsdPosition = "bottomRight" | "topCenter" | "bottomCenter";
+
+/** Lo que muestra la ventana de avisos. */
+export type OsdNotice =
+  | { kind: "mic"; muted: boolean }
+  | { kind: "volume"; name: string; color: string; volume: number; muted: boolean; light: boolean };
 
 /** Atajo del micrófono: código de tecla virtual de Windows + modificadores. */
 export interface MicHotkey {
@@ -145,7 +160,6 @@ export interface MicHotkey {
   mode: MicHotkeyMode;
   /** Sonido corto al silenciar y al activar. */
   sound: boolean;
-  osd: OsdPosition;
 }
 
 export const api = {
@@ -238,8 +252,8 @@ export const events = {
   onMic: (cb: (mic: MicState) => void): Promise<UnlistenFn> =>
     listen<MicState>("mic-changed", (e) => cb(e.payload)),
   /** Mostrar el aviso del micrófono (solo su ventana). */
-  onOsdShow: (cb: (payload: { muted: boolean }) => void): Promise<UnlistenFn> =>
-    listen<{ muted: boolean }>("osd-show", (e) => cb(e.payload)),
+  onOsdShow: (cb: (notice: OsdNotice) => void): Promise<UnlistenFn> =>
+    listen<OsdNotice>("osd-show", (e) => cb(e.payload)),
   /** El mezclador pequeño se va a mostrar otra vez: ponerse al día. */
   onMiniOpen: (cb: () => void): Promise<UnlistenFn> => listen("mini-open", () => cb()),
   /** Progreso de "Buscar actualizaciones…" (desde la bandeja). */

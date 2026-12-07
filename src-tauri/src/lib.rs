@@ -51,6 +51,10 @@ impl UiSink for TauriUi {
     fn mic_osd_hide(&self) {
         osd::hide(&self.0);
     }
+
+    fn volume_osd(&self, view: engine::VolumeOsd, position: state::OsdPosition) {
+        osd::show_volume(&self.0, view, position);
+    }
 }
 
 /// Los medidores solo se leen con la ventana visible y sin minimizar; así,

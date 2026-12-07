@@ -17,6 +17,7 @@ The interface is in Spanish.
 - **Volume dial to a channel**: with a channel's knob button, your headset's or keyboard's volume dial (the volume keys) moves that channel instead of the Windows volume. Click again to give it back to the Master.
 - **Microphone**: a column with the Windows default microphone (you can switch it from there), its volume and mute, a level meter, "Listen to this device", and the apps that are using it, which light up while they receive your voice.
 - **Microphone hotkey**: a key or combination you choose, with three modes (push to talk, toggle mute and push to mute), an optional short sound and an on-screen notice that does not take focus away from your game.
+- **On-screen notices**: when you mute or unmute the microphone with the hotkey, and when the dial changes a channel's volume (a big number with the channel below). They never take focus or receive clicks; in Settings you choose where they appear and which ones are shown.
 - **Quick mixer**: one click on the tray icon opens a small window next to it with the Master and the channels (volume and mute). Double click opens the full Mixer.
 - **Drag apps** that are playing audio from one channel to another (or back to "Sin asignar", unassigned). Mixer remembers each app's channel by its executable.
 - **Level meters** per channel, for the Master and for the microphone (only while the window is visible).
@@ -60,6 +61,16 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 Windows remembers, for each app, which output device it should play on and at what volume. Mixer does not process audio: when an app is in a channel, Mixer sets the channel's device as the app's output and sets its audio session volume to the channel's volume (0 if it is muted). The Master is the Windows volume of the default output, which Windows applies on top. When an app goes back to "Sin asignar", it returns to the default device at 100%.
 
 If something ends up in a strange state, **Reset Windows audio...** returns every app to the Windows default output.
+
+## Improving your microphone
+
+Mixer does not process audio, so it cannot remove noise from or equalize your microphone: that needs a filter installed in the system, which requires administrator rights. If you want it, these free tools work fine alongside Mixer:
+
+- [Equalizer APO](https://sourceforge.net/projects/equalizerapo/): a system-wide equalizer that also works on microphones. During setup you choose which devices it applies to (and the computer restarts).
+- [Peace](https://sourceforge.net/projects/peace-equalizer-apo-extension/): a graphical interface for Equalizer APO, with presets and a visual equalizer.
+- [noise-suppression-for-voice](https://github.com/werman/noise-suppression-for-voice): noise suppression with RNNoise. It loads as a VST plugin inside Equalizer APO on the microphone; its page explains how.
+
+They are installed separately and are projects by other authors (under GPL or similar licenses); Mixer does not bundle or control them. Whatever you set up in them applies to the Windows microphone, and Mixer keeps seeing and managing that same microphone.
 
 ## Build from source
 

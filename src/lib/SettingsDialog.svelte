@@ -3,7 +3,7 @@
   // Se abre con el engranaje de la ventana o con "Configuración…" en la bandeja.
   // Cada cambio se aplica al momento (Rust lo guarda y sincroniza la bandeja).
   import { onMount } from "svelte";
-  import { api, type MicHotkey, type MicHotkeyMode, type OsdPosition, type Theme } from "./api";
+  import { api, type MicHotkey, type MicHotkeyMode, type OsdSettings, type Theme } from "./api";
   import { blocksTyping, comboLabel, isAllowedKey, MODES, OSD_POSITIONS } from "./hotkeys";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
@@ -49,8 +49,6 @@
   /** Modo y sonido elegidos antes de tener atajo. */
   let pendingMode = $state<MicHotkeyMode>("toggle");
   let pendingSound = $state(true);
-  let pendingOsd = $state<OsdPosition>("bottomRight");
-  const osd = $derived(hotkey?.osd ?? pendingOsd);
   const mode = $derived(hotkey?.mode ?? pendingMode);
   const sound = $derived(hotkey?.sound ?? pendingSound);
   const MODIFIER_KEYS = new Set([0x10, 0x11, 0x12, 0x5b, 0x5c]);
@@ -80,7 +78,7 @@
       return;
     }
     recording = false;
-    void applyHotkey({ key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, mode, sound, osd });
+    void applyHotkey({ key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, mode, sound });
   }
 
   function setMode(next: MicHotkeyMode): void {
@@ -88,9 +86,9 @@
     if (hotkey) void applyHotkey({ ...hotkey, mode: next });
   }
 
-  function setOsd(next: OsdPosition): void {
-    pendingOsd = next;
-    if (hotkey) void applyHotkey({ ...hotkey, osd: next });
+  function setOsd(patch: Partial<OsdSettings>): void {
+    if (!settings) return;
+    void mixer.updateSettings({ osd: { ...settings.osd, ...patch } });
   }
 
   function setSound(next: boolean): void {
@@ -248,26 +246,6 @@
             </label>
           {/each}
         </div>
-        <div class="row stacked">
-          <span class="text">
-            <span class="label" id="osd-label">Aviso en pantalla</span>
-            <span class="hint">Encima de todo, también de juegos en ventana sin bordes.</span>
-          </span>
-          <div class="segmented" role="radiogroup" aria-labelledby="osd-label">
-            {#each OSD_POSITIONS as option (option.value)}
-              <label class:checked={osd === option.value}>
-                <input
-                  type="radio"
-                  name="mic-osd"
-                  value={option.value}
-                  checked={osd === option.value}
-                  onchange={() => setOsd(option.value)}
-                />
-                {option.label}
-              </label>
-            {/each}
-          </div>
-        </div>
         <label class="row">
           <span class="text">
             <span class="label">Sonido al silenciar y activar</span>
@@ -278,6 +256,56 @@
             role="switch"
             checked={sound}
             onchange={(e) => setSound(e.currentTarget.checked)}
+          />
+        </label>
+      </section>
+
+      <section aria-labelledby="settings-osd">
+        <h3 id="settings-osd">Avisos en pantalla</h3>
+        <div class="row stacked">
+          <span class="text">
+            <span class="label" id="osd-label">Posición</span>
+            <span class="hint">
+              Encima de todo, también de juegos en ventana sin bordes. No toman el foco.
+            </span>
+          </span>
+          <div class="segmented" role="radiogroup" aria-labelledby="osd-label">
+            {#each OSD_POSITIONS as option (option.value)}
+              <label class:checked={settings.osd.position === option.value}>
+                <input
+                  type="radio"
+                  name="osd-position"
+                  value={option.value}
+                  checked={settings.osd.position === option.value}
+                  onchange={() => setOsd({ position: option.value })}
+                />
+                {option.label}
+              </label>
+            {/each}
+          </div>
+        </div>
+        <label class="row">
+          <span class="text">
+            <span class="label">Micrófono</span>
+            <span class="hint">Al silenciarlo o activarlo con su atajo.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.osd.mic}
+            onchange={(e) => setOsd({ mic: e.currentTarget.checked })}
+          />
+        </label>
+        <label class="row">
+          <span class="text">
+            <span class="label">Volumen</span>
+            <span class="hint">Al mover con el dial el canal marcado.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.osd.volume}
+            onchange={(e) => setOsd({ volume: e.currentTarget.checked })}
           />
         </label>
       </section>
