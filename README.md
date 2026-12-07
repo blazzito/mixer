@@ -16,6 +16,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Micrófono**: una columna con el micrófono predeterminado de Windows (se puede cambiar desde ahí), su volumen y silencio, un medidor, "Escuchar este dispositivo" y las apps que lo están usando, que se iluminan mientras reciben voz.
 - **Atajo del micrófono**: una tecla o combinación que tú eliges, con tres modos (pulsar para hablar, silenciar/activar y pulsar para silenciar), un sonido corto opcional y un aviso en pantalla que no quita el foco al juego.
 - **Avisos en pantalla**: al silenciar o activar el micrófono con el atajo, y al mover con el dial el volumen de un canal (el número grande y el canal debajo). No quitan el foco ni reciben clics; en Configuración se elige dónde salen y cuáles se muestran.
+- **Mejorar voz**: un efecto propio de Mixer sobre tu micrófono, para todas las apps. Quita ruido de fondo, filtra graves, cierra el micro cuando no hablas (puerta), ecualiza (editor grande con preajustes y tu voz en vivo), suaviza las eses, nivela la voz y la limita para que no sature. Ajustes por micrófono, preajustes propios y medidores de cada mejora. Ver [Mejorar voz](#mejorar-voz).
 - **Mezclador rápido**: un clic en el icono de la bandeja abre una ventanita junto a ella con el Maestro y los canales (volumen y silencio). Doble clic abre Mixer completo.
 - **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
 - **Medidores de nivel** por canal, del Maestro y del micrófono (solo mientras la ventana está visible).
@@ -29,7 +30,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 ## Instalación
 
 1. Descarga `Mixer_<versión>_x64-setup.exe` de [GitHub Releases](https://github.com/blazzito/mixer/releases/latest).
-2. Ejecútalo. Se instala solo para tu usuario y no pide permisos de administrador.
+2. Ejecútalo. Se instala solo para tu usuario y no pide permisos de administrador (solo los pide Mejorar voz, al instalarlo en un micrófono).
 
 El instalador no está firmado con un certificado de código, así que Windows SmartScreen puede mostrar un aviso. Para continuar: **Más información → Ejecutar de todas formas**.
 
@@ -44,10 +45,10 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 - **Qué escribe en tu equipo:**
   - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB). Si un archivo no se puede leer, se aparta como `<nombre>.dañado` en vez de borrarse. La versión de desarrollo usa `%APPDATA%\Mixer-dev\`.
   - El valor `Mixer` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Iniciar con Windows). Al desactivar la opción también se borra su entrada en `...\Explorer\StartupApproved\Run`. El desinstalador quita ambos.
-  - Nunca escribe en `HKLM`.
-- **Sin administrador, drivers ni servicios.** No instala dispositivos de audio virtuales.
+  - Con Mejorar voz: los ajustes de cada micrófono en `HKLM\SOFTWARE\Mixer\Voz\Micros\{micrófono}` (el instalador de Mejorar voz deja que tu usuario los cambie). Lo demás lo escribe solo ese instalador; ver [Mejorar voz](#mejorar-voz).
+- **Sin administrador, drivers ni servicios.** La única excepción es instalar, actualizar o quitar Mejorar voz, que pide permiso con el aviso de Windows (UAC) cada vez. No instala dispositivos de audio virtuales.
 - **No se mete en otros procesos:** no inyecta código ni lee su memoria. De cada app solo consulta la ruta de su ejecutable (con `PROCESS_QUERY_LIMITED_INFORMATION`) para mostrar su nombre e icono.
-- **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows.
+- **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows. Mejorar voz procesa tu voz al vuelo dentro del audio de Windows, sin guardarla; a Mixer solo le pasa niveles y un espectro de 64 bandas para los medidores, y solo mientras miras su panel.
 - **Solo las teclas de volumen.** Para que el dial mueva un canal, Mixer registra subir, bajar y silenciar volumen como atajos de Windows (`RegisterHotKey`) solo mientras hay un canal marcado. Windows le avisa únicamente de esas tres teclas: Mixer no ve ninguna otra. Está en [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Atajo del micrófono sin ver tu teclado.** El atajo que eliges se registra con `RegisterHotKey`: Windows le avisa solo de esa combinación. Para saber cuándo la sueltas (en los modos de mantener pulsado), mientras está pulsada Mixer consulta el estado de esa tecla y de ninguna otra. Está en [`src-tauri/src/audio/mic_hotkey.rs`](src-tauri/src/audio/mic_hotkey.rs).
 - **Micrófono abierto sin leer el audio.** Windows solo calcula el nivel de un micrófono mientras alguien lo tiene abierto. Por eso, mientras la ventana de Mixer está enfocada, Mixer lo abre sin pedir nunca las muestras de audio: no puede oír, grabar ni guardar nada. Windows muestra entonces el ícono de "micrófono en uso". Los micrófonos que Windows identifica como Bluetooth no se abren, porque eso pasaría los audífonos al modo llamada.
@@ -60,15 +61,22 @@ Windows recuerda, para cada app, en qué dispositivo de salida debe sonar y con 
 
 Si algo queda raro, **Restablecer audio de Windows...** devuelve todas las apps a la salida predeterminada de Windows.
 
-## Para mejorar tu micrófono
+## Mejorar voz
 
-Mixer no procesa el audio, así que no puede quitar ruido ni ecualizar el micrófono: para eso hace falta un filtro instalado en el sistema, y eso pide permisos de administrador. Si lo quieres, estas herramientas libres funcionan junto a Mixer sin problema:
+Mejorar voz es un efecto de audio de Windows (un APO) hecho por Mixer, que se instala en el micrófono real: lo que dices sale ya mejorado hacia cualquier app, sin micrófono virtual. Los bloques van en este orden: filtro de graves, supresión de ruido ([nnnoiseless](https://github.com/jneem/nnnoiseless), RNNoise en Rust), puerta, ecualizador, de-esser, nivelador, ganancia y un limitador fijo.
 
-- [Equalizer APO](https://sourceforge.net/projects/equalizerapo/): un ecualizador para todo el sistema que también se aplica a micrófonos. Al instalarlo eliges en qué dispositivos actúa (y se reinicia el equipo).
-- [Peace](https://sourceforge.net/projects/peace-equalizer-apo-extension/): una interfaz gráfica para Equalizer APO, con preajustes y ecualizador visual.
-- [noise-suppression-for-voice](https://github.com/werman/noise-suppression-for-voice): supresión de ruido con RNNoise. Se carga como plugin VST dentro de Equalizer APO sobre el micrófono; su página explica cómo.
+Para que Windows lo cargue hace falta escribir en zonas del sistema, así que **instalarlo en un micrófono pide permiso de administrador**. Lo hace un ayudante aparte (`mixer-voz-setup.exe`); Mixer en sí sigue sin ser administrador. El ayudante solo toca:
 
-Se instalan por separado y son proyectos de otros autores (con licencias GPL o similares); Mixer no los incluye ni los controla. Lo que configures en ellos se aplica al micrófono de Windows y Mixer sigue viendo y manejando ese mismo micrófono.
+- `%ProgramFiles%\Mixer\Voz\`: la DLL del efecto, en una carpeta que solo pueden cambiar los administradores.
+- El registro del efecto en `HKLM\SOFTWARE\Classes` (su CLSID y `AudioEngine\AudioProcessingObjects`).
+- Unos valores de efectos del micrófono elegido (`FxProperties`), con copia de lo que había en `HKLM\SOFTWARE\Mixer\Voz\Respaldo`. Si Windows no carga el efecto de otro modo, también quita la mejora de Windows elegida (como Voice Clarity) o enciende las mejoras de audio si estaban apagadas; Mixer avisa antes.
+- `HKLM\SOFTWARE\Mixer\Voz\Micros`: los ajustes de cada micrófono.
+
+Después reinicia el servicio de audio de Windows (el sonido se corta unos segundos). Mixer comprueba la huella SHA-256 del ayudante antes de ejecutarlo.
+
+**Quitarlo** (en el panel, "Quitar de este micrófono") deja el micrófono exactamente como estaba, con la copia guardada. **Desinstalar Mixer** también lo quita de todos los micrófonos, con el mismo permiso.
+
+Límites: no hace cancelación de eco, no se aplica a apps que abren el micrófono en modo exclusivo o sin efectos, y es el mismo efecto para todas las apps.
 
 ## Compilar desde el código
 
@@ -94,6 +102,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo audit            # cargo install cargo-audit
 cargo deny check       # cargo install cargo-deny
+
+cd ..\voz             # lo mismo en voz
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo audit
+cargo deny check
 ```
 
 ## Publicar una versión (mantenedor)

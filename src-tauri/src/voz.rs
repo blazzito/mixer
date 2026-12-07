@@ -30,6 +30,9 @@ const KEY_SET_VALUE: u32 = 0x0002;
 
 /// Código de salida del ayudante cuando Windows no cargó el efecto.
 pub const SETUP_NOT_LOADED: u32 = 2;
+/// Código de salida del ayudante: el micrófono ya tiene un efecto del
+/// fabricante y no se tocó.
+pub const SETUP_VENDOR_EFFECT: u32 = 3;
 
 /// Lo que ve la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,6 +52,10 @@ pub struct VozView {
     pub state: VozState,
     /// Sus ajustes si está instalado (para el resumen de la tarjeta).
     pub settings: Option<VozSettings>,
+    /// Sin instalar: lo que Windows tiene puesto en el micrófono que puede
+    /// impedir el efecto. Si hace falta, el instalador lo cambia (con copia
+    /// para dejarlo igual al quitarlo); se avisa antes de pedir permiso.
+    pub windows_fx: Option<WindowsFx>,
 }
 
 /// Estado del efecto en el micrófono `endpoint_id`.
@@ -64,6 +71,7 @@ pub fn view(endpoint_id: &str) -> VozView {
                 VozState::Off
             },
             settings: Some(VozSettings::from(&s)),
+            windows_fx: None,
         },
         None => VozView {
             state: if setup_exe().is_some() {
@@ -72,7 +80,41 @@ pub fn view(endpoint_id: &str) -> VozView {
                 VozState::Unavailable
             },
             settings: None,
+            windows_fx: windows_fx(endpoint_id),
         },
+    }
+}
+
+/// Lo de Windows que puede impedir cargar el efecto en un micrófono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowsFx {
+    /// Una mejora elegida en "Mejoras de audio" (Voice Clarity): reemplaza
+    /// los efectos del micrófono. Habría que quitarla.
+    Enhancement,
+    /// "Mejoras de audio: Desactivado": apaga todos los efectos. Habría que
+    /// volver a encenderlos.
+    EffectsOff,
+}
+
+/// Lo mismo que mira el ayudante antes de su paso 2.
+fn windows_fx(endpoint_id: &str) -> Option<WindowsFx> {
+    const DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+    const ENHANCEMENT: &str = "{c876062a-a276-4ed6-b15b-3962e69007f8},2";
+    let guid = ids::mic_guid(endpoint_id)?;
+    let base = format!(r"{CAPTURE}\{guid}");
+    let sysfx_off = LOCAL_MACHINE
+        .open(format!(r"{base}\FxProperties"))
+        .is_ok_and(|fx| fx.get_u32(DISABLE_SYSFX).is_ok_and(|v| v != 0));
+    let enhancement = LOCAL_MACHINE
+        .open(format!(r"{base}\Properties"))
+        .is_ok_and(|p| p.get_value(ENHANCEMENT).is_ok());
+    if enhancement {
+        Some(WindowsFx::Enhancement)
+    } else if sysfx_off {
+        Some(WindowsFx::EffectsOff)
+    } else {
+        None
     }
 }
 
@@ -111,17 +153,57 @@ pub fn set_enabled(endpoint_id: &str, enabled: bool) -> Result<(), String> {
         .map_err(|e| format!("no se pudo cambiar Mejorar voz: {e}"))
 }
 
+/// Huella SHA-256 del ayudante que trae esta versión (vacía en desarrollo).
+const SETUP_SHA256: &str = env!("MIXER_VOZ_SETUP_SHA256");
+
+/// El ayudante, comprobado y bloqueado contra escritura mientras viva.
+pub struct VerifiedSetup {
+    pub path: PathBuf,
+    _lock: std::fs::File,
+}
+
+/// Mixer se instala para el usuario: cualquier programa suyo puede escribir
+/// en su carpeta. Antes de pedir administrador para el ayudante se abre sin
+/// dejar que nadie lo cambie (ni lo borre) y se comprueba que es el que trae
+/// esta versión. Hay que mantener el resultado vivo hasta que termine.
+pub fn verified_setup() -> Result<VerifiedSetup, String> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+
+    let path = setup_exe().ok_or("Falta el instalador de Mejorar voz.")?;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .map_err(|e| format!("No se pudo abrir el instalador de Mejorar voz: {e}"))?;
+    if !cfg!(debug_assertions) || !SETUP_SHA256.is_empty() {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| format!("No se pudo leer el instalador de Mejorar voz: {e}"))?;
+        if !setup_matches(&bytes, SETUP_SHA256) {
+            crate::logs::warn("Mejorar voz: el ayudante no coincide con el de esta versión");
+            return Err("El instalador de Mejorar voz no es el que trae Mixer. Vuelve a instalar Mixer."
+                .into());
+        }
+    }
+    Ok(VerifiedSetup { path, _lock: file })
+}
+
+fn setup_matches(bytes: &[u8], want: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    !want.is_empty() && hash == want
+}
+
 /// El ayudante: junto a Mixer, en `voz\`. En desarrollo, el que compila el
 /// espacio de trabajo `voz/`.
 pub fn setup_exe() -> Option<PathBuf> {
-    let bundled = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("voz")
-        .join(SETUP_EXE);
-    if bundled.is_file() {
-        return Some(bundled);
-    }
+    // En desarrollo, primero el recién compilado: la copia que Tauri deja
+    // junto al ejecutable de pruebas puede ser vieja.
     if cfg!(debug_assertions) {
         let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -136,7 +218,12 @@ pub fn setup_exe() -> Option<PathBuf> {
             return Some(dev);
         }
     }
-    None
+    let bundled = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("voz")
+        .join(SETUP_EXE);
+    bundled.is_file().then_some(bundled)
 }
 
 // --- Ajustes completos (panel) ---------------------------------------------------
@@ -564,6 +651,15 @@ pub fn install_args(endpoint_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_ayudante_se_compara_por_su_huella() {
+        // SHA-256 de "abc".
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(setup_matches(b"abc", abc));
+        assert!(!setup_matches(b"abd", abc));
+        assert!(!setup_matches(b"abc", ""), "sin huella nunca coincide");
+    }
 
     #[test]
     fn solo_un_guid_llega_al_ayudante() {

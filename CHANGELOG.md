@@ -3,6 +3,25 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.5.0
+
+- Mejorar voz: un efecto propio de Mixer sobre tu micrófono, para todas
+  las apps (Discord, juegos, grabaciones). Quita el ruido de fondo, corta
+  los graves molestos, cierra el micro cuando no hablas, ecualiza, suaviza
+  las eses, nivela la voz y evita que sature. Se enciende con un
+  interruptor en la columna del micrófono; la tuerca abre su panel.
+- Ecualizador grande con puntos que se arrastran, tu voz en vivo encima,
+  "Tono rápido" (graves, medios, agudos) y muchos preajustes. Puedes
+  guardar los tuyos.
+- Medidores de cada mejora, "Detectar mi ruido" para la puerta y "Mantener
+  para comparar" para oír la diferencia.
+- Instalarlo pide permiso de administrador una sola vez por micrófono
+  (es lo único de Mixer que lo pide). Quitarlo deja el micrófono como
+  estaba, y desinstalar Mixer también lo quita.
+- Los avisos en pantalla ya no se deforman al pasar entre monitores con
+  distinta escala, no enseñan un instante el aviso anterior y, mientras
+  mantienes el atajo, muestran el estado real del micrófono.
+
 ## 0.4.0
 
 - Aviso de volumen: al mover con el dial o las teclas de volumen el canal

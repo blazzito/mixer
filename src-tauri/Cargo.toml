@@ -1,6 +1,6 @@
 [package]
 name = "mixer"
-version = "0.4.0"
+version = "0.5.0"
 description = "Mezclador de audio por canales para Windows 11"
 edition = "2024"
 publish = false
@@ -14,9 +14,15 @@ path = "src/lib.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Huella del ayudante de "Mejorar voz" (build.rs). Ya estaba en Cargo.lock
+# (la usa Tauri); es de RustCrypto.
+sha2 = "0.11"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
+# Comprobar el ayudante de "Mejorar voz" antes de pedir administrador.
+# Ya estaba en Cargo.lock (la usa Tauri); es de RustCrypto.
+sha2 = "0.11"
 # Una sola instancia: abrir Mixer otra vez enfoca la ventana existente.
 tauri-plugin-single-instance = "2"
 # Iniciar con Windows: el valor Run de HKCU (src/autostart.rs). Es la API
@@ -26,7 +32,7 @@ windows-registry = "0.6"
 serde = { version = "1", features = ["derive"] }
 # Nombres y ajustes de "Mejorar voz", compartidos con el efecto y su ayudante
 # (voz/). Sin la feature `cadena`: no trae el procesamiento ni dependencias.
-voz-dsp = { path = "../voz/dsp", default-features = false }
+voz-dsp = { path = "../voz/dsp", version = "0.1", default-features = false }
 serde_json = "1"
 
 # Core Audio y COM. Misma versión que ya trae Tauri (0.62): no se duplica.

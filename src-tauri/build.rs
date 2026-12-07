@@ -1,4 +1,7 @@
+use sha2::{Digest, Sha256};
+
 fn main() {
+    voz_setup_hash();
     // Declarar los comandos propios genera un permiso "allow-<comando>" para
     // cada uno; sin él en capabilities/default.json, la interfaz no puede
     // invocarlo. Debe coincidir con `commands::NAMES`.
@@ -51,4 +54,30 @@ fn main() {
     if let Err(err) = tauri_build::try_build(attributes) {
         panic!("tauri_build falló: {err:#}");
     }
+}
+
+/// Huella SHA-256 del ayudante de "Mejorar voz" que va en el instalador:
+/// Mixer la comprueba antes de pedir administrador (`voz::verified_setup`).
+/// Solo en `release`; en desarrollo queda vacía y no se comprueba. Si falta
+/// el ayudante (una compilación sin `npm run build:voz`), avisa y la deja
+/// vacía: en `release`, sin huella Mixer se niega a ejecutarlo.
+fn voz_setup_hash() {
+    const SETUP: &str = "../voz/target/release/mixer-voz-setup.exe";
+    println!("cargo:rerun-if-changed={SETUP}");
+    let release = std::env::var("PROFILE").is_ok_and(|p| p == "release");
+    let hash = if release {
+        match std::fs::read(SETUP) {
+            Ok(bytes) => Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            Err(e) => {
+                println!("cargo:warning=falta {SETUP} ({e}): antes, npm run build:voz");
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+    println!("cargo:rustc-env=MIXER_VOZ_SETUP_SHA256={hash}");
 }

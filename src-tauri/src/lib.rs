@@ -53,6 +53,10 @@ impl UiSink for TauriUi {
         osd::hide(&self.0);
     }
 
+    fn mic_osd_held_muted(&self, muted: bool) {
+        osd::held_muted(&self.0, muted);
+    }
+
     fn volume_osd(&self, view: engine::VolumeOsd, position: state::OsdPosition) {
         osd::show_volume(&self.0, view, position);
     }

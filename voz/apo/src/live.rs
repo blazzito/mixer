@@ -92,9 +92,6 @@ impl Live {
     fn refresh(&self) {
         let (settings, watching) = read(self.mic());
         self.store(settings);
-        if watching != self.watching.load(Ordering::Relaxed) {
-            crate::diag(&format!("medidores: mirando={watching} micro={:?}", self.mic()));
-        }
         if watching
             && self.share.get().is_none()
             && let Some(share) = self.mic().and_then(section)
@@ -162,7 +159,6 @@ fn section(mic: &str) -> Option<Arc<Section>> {
     }
     let name = ids::share_name(mic)?;
     let made = Section::create(&name);
-    crate::diag(&format!("medidores: {name} creada={}", made.is_some()));
     let made = Arc::new(made?);
     list.push((mic.to_string(), Arc::downgrade(&made)));
     Some(made)

@@ -20,5 +20,6 @@ features = [
     "Win32_Security",           # permisos de la clave de ajustes
     "Win32_Security_Authorization",
     "Win32_System_Services",    # reiniciar el audio de Windows
+    "Win32_System_LibraryLoader", # buscar DLL solo en System32
     "Win32_System_Variant",     # lo pide IMMDevice::Activate
 ]

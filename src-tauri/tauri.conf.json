@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Mixer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "com.mixer.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:voz && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -44,6 +44,9 @@
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "publisher": "Mixer",
+    "resources": {
+      "../voz/target/release/mixer-voz-setup.exe": "voz/mixer-voz-setup.exe"
+    },
     "shortDescription": "Mezclador de audio por canales para Windows 11",
     "windows": {
       "nsis": {

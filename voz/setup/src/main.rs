@@ -70,8 +70,9 @@ const KEY_SET_VALUE: u32 = 0x0002;
 
 /// En el respaldo: nombres que no existían (al quitar se borran).
 const ABSENT: &str = "(no existían)";
-/// Nombre con que cargo compila la DLL, junto a este ejecutable.
-const DLL_BUILT: &str = "mixer_voz.dll";
+/// La DLL del efecto, dentro del ayudante (ver `build.rs`). Vacía en una
+/// compilación de desarrollo sin el efecto compilado.
+const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mixer_voz.dll"));
 
 type Res<T> = Result<T, String>;
 
@@ -79,13 +80,23 @@ type Res<T> = Result<T, String>;
 /// distingue de los demás errores por el código de salida 2.
 const NOT_LOADED: &str = "Windows no cargó Mixer Voz en este micrófono; quedó como estaba.";
 
+/// El micrófono ya tiene un efecto del fabricante en el sitio del nuestro:
+/// no se toca nada. Código de salida 3.
+const VENDOR_EFFECT: &str =
+    "este micrófono ya tiene un efecto del fabricante y Mixer Voz aún no puede convivir con él; no se cambió nada.";
+
 fn main() -> ExitCode {
+    sys::harden_dll_search();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e == NOT_LOADED => {
             eprintln!("✘ {e}");
             ExitCode::from(2)
+        }
+        Err(e) if e == VENDOR_EFFECT => {
+            eprintln!("✘ {e}");
+            ExitCode::from(3)
         }
         Err(e) => {
             eprintln!("Error: {e}");
@@ -221,6 +232,17 @@ fn install(guid: &str) -> Res<()> {
     LOCAL_MACHINE
         .open(endpoint_path(guid))
         .map_err(|_| "no existe ese micrófono (mira `lista`)".to_string())?;
+    // No se envuelven efectos del fabricante: si su hueco está ocupado por
+    // otro, no se toca nada (ni siquiera se crean los ajustes).
+    if let Ok(fx) = LOCAL_MACHINE.open(fx_path(guid)) {
+        for slot in [FX_STREAM, FX_PREMIX] {
+            if fx.get_value(slot).is_ok() && !is_ours(&fx, slot) {
+                let other = fx.get_string(slot).unwrap_or_default();
+                println!("Este micrófono ya tiene un efecto del fabricante: {other}");
+                return Err(VENDOR_EFFECT.into());
+            }
+        }
+    }
     LOCAL_MACHINE
         .create(ids::SETTINGS_KEY)
         .map_err(|e| format!("hace falta una terminal de administrador ({e})"))?;
@@ -234,16 +256,6 @@ fn install(guid: &str) -> Res<()> {
         .map_err(|e| format!("no se pudo abrir FxProperties del micrófono: {e}"))?;
     let props = open_values(&props_path(guid))
         .map_err(|e| format!("no se pudo abrir Properties del micrófono: {e}"))?;
-    // La prueba de concepto no envuelve efectos del fabricante: si el hueco
-    // está ocupado por otro, no se toca nada.
-    for slot in [FX_STREAM, FX_PREMIX] {
-        if fx.get_value(slot).is_ok() && !is_ours(&fx, slot) {
-            let other = fx.get_string(slot).unwrap_or_default();
-            return Err(format!(
-                "este micrófono ya tiene un efecto del fabricante ({other}).                  Envolverlo llega en la siguiente fase; no se cambió nada."
-            ));
-        }
-    }
     back_up(
         &backup_path(guid),
         &fx,
@@ -380,16 +392,16 @@ fn install_dir() -> Res<PathBuf> {
 /// Copia la DLL con un nombre según su contenido: si el motor de audio aún
 /// tiene cargada la anterior, la nueva no choca con ella.
 fn copy_dll() -> Res<PathBuf> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let source = exe.with_file_name(DLL_BUILT);
-    let bytes =
-        std::fs::read(&source).map_err(|e| format!("no se encontró {} ({e})", source.display()))?;
+    if DLL.is_empty() {
+        return Err("este ayudante se compiló sin el efecto (compila antes mixer-voz)".into());
+    }
+    let bytes = DLL;
     let dir = install_dir()?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
-    let target = dir.join(format!("mixer-voz-{:016x}.dll", fnv1a(&bytes)));
+    let target = dir.join(format!("mixer-voz-{:016x}.dll", fnv1a(bytes)));
     if !target.exists() {
-        std::fs::write(&target, &bytes)
+        std::fs::write(&target, bytes)
             .map_err(|e| format!("no se pudo copiar la DLL a {}: {e}", target.display()))?;
     }
     Ok(target)
@@ -448,8 +460,24 @@ fn remove(guids: &[String]) -> Res<()> {
         println!("Mixer Voz no está instalado en ningún micrófono.");
         return Ok(());
     }
+    // Se sigue aunque un micrófono falle, para no dejar a medias los demás
+    // ni la DLL y el registro del efecto.
+    let mut failed = Vec::new();
     for guid in guids {
-        restore(guid)?;
+        let gone = LOCAL_MACHINE.open(endpoint_path(guid)).is_err();
+        match restore(guid) {
+            Ok(()) => {}
+            // El micrófono ya no existe (se quitó su driver): no hay nada
+            // que dejar como estaba; solo se olvida su respaldo.
+            Err(_) if gone => {
+                let _ = LOCAL_MACHINE.remove_tree(backup_path(guid));
+            }
+            Err(e) => {
+                println!("  {guid}: {e}");
+                failed.push(e);
+                continue;
+            }
+        }
         if let Some(key) = ids::mic_key(guid) {
             let _ = LOCAL_MACHINE.remove_tree(key);
         }
@@ -465,6 +493,9 @@ fn remove(guids: &[String]) -> Res<()> {
         remove_old_dlls(None);
         let _ = LOCAL_MACHINE.remove_tree(ids::SETTINGS_KEY);
         let _ = LOCAL_MACHINE.remove_tree(r"SOFTWARE\Mixer");
+    }
+    if let Some(e) = failed.into_iter().next() {
+        return Err(e);
     }
     println!("Listo: el micrófono quedó como estaba.");
     Ok(())

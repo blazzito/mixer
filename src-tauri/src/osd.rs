@@ -85,6 +85,8 @@ enum Command {
         position: OsdPosition,
     },
     Hide,
+    /// Cambió el silencio del micrófono mientras se mantiene el atajo.
+    HeldMuted(bool),
     /// La interfaz ya cargó y escucha `osd-show`.
     Ready,
     /// Venció el tiempo de un aviso breve (solo cuenta si es el último).
@@ -137,6 +139,13 @@ pub fn show_volume(app: &AppHandle, view: VolumeOsd, position: OsdPosition) {
 /// Oculta el aviso ya (se soltó el atajo).
 pub fn hide(app: &AppHandle) {
     post(app, Command::Hide);
+}
+
+/// El micrófono cambió de silencio (desde la ventana, la bandeja u otro
+/// programa) mientras se mantiene el atajo: el aviso que se queda debe decir
+/// lo actual, también cuando vuelve tras el del volumen.
+pub fn held_muted(app: &AppHandle, muted: bool) {
+    post(app, Command::HeldMuted(muted));
 }
 
 /// La interfaz del aviso ya cargó: si había uno pendiente, se muestra.
@@ -206,6 +215,23 @@ impl Worker {
                         }
                     }
                 }
+                Command::HeldMuted(muted) => {
+                    let Some((held, position)) = self.held else {
+                        continue;
+                    };
+                    if held == muted {
+                        continue;
+                    }
+                    self.held = Some((muted, position));
+                    let notice = Notice::Mic { muted, hold: true };
+                    if self.showing_held {
+                        self.pending = Some((notice, position));
+                        self.present_or_create();
+                    } else if let Some((Notice::Mic { hold: true, .. }, _)) = self.pending {
+                        // Aún no se mostró (la ventana se está creando).
+                        self.pending = Some((notice, position));
+                    }
+                }
                 Command::Ready => {
                     self.ready = true;
                     self.present_or_create();
@@ -269,14 +295,18 @@ impl Worker {
             Notice::Volume(_) => Kind::Volume,
         };
         let visible = window.is_visible().unwrap_or(false);
-        if visible && self.last_kind != Some(kind) {
+        let switching = self.last_kind != Some(kind);
+        if visible && switching {
             // Que no se vea el aviso anterior estirado al nuevo tamaño.
             let _ = window.hide();
         }
         self.place(window, position, notice.size());
         let _ = window.emit_to(OSD_WINDOW, OSD_SHOW, notice.payload());
-        if self.last_kind != Some(kind) {
-            // Tiempo para que la interfaz dibuje el nuevo tipo antes de verse.
+        if switching || !visible {
+            // Tiempo para que la interfaz dibuje lo nuevo antes de verse: si
+            // no, al aparecer se vería un instante el aviso anterior (otro
+            // tipo, u otro canal o estado). Si ya está a la vista, se
+            // actualiza en su sitio.
             std::thread::sleep(KIND_SWITCH);
             self.last_kind = Some(kind);
         }
@@ -314,11 +344,8 @@ impl Worker {
         };
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let w = (width_l * scale).round() as i32;
-        let h = (height_l * scale).round() as i32;
-        // En píxeles físicos del monitor de destino, que puede tener otra
-        // escala que el monitor donde estaba la ventana.
-        let _ = window.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+        let w = (width_l * scale).round().max(1.0) as i32;
+        let h = (height_l * scale).round().max(1.0) as i32;
         let margin = (MARGIN * scale).round() as i32;
         let (left, top) = (area.position.x, area.position.y);
         let (width, height) = (area.size.width as i32, area.size.height as i32);
@@ -330,6 +357,16 @@ impl Worker {
                 (left + width - w - margin, top + height - h - margin)
             }
         };
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        // Primero se mueve y luego se cambia el tamaño: al pasar a un
+        // monitor con otra escala, Windows reescala la ventana al moverla, y
+        // eso deformaría un tamaño puesto antes. El tamaño va en píxeles
+        // físicos del monitor de destino; al final se vuelve a colocar por si
+        // el cambio de escala la movió.
+        let target = PhysicalPosition::new(x, y);
+        let _ = window.set_position(target);
+        let _ = window.set_size(PhysicalSize::new(w as u32, h as u32));
+        if window.outer_position().ok() != Some(target) {
+            let _ = window.set_position(target);
+        }
     }
 }

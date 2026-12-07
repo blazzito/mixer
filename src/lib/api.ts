@@ -83,7 +83,14 @@ export interface VozView {
   state: VozState;
   /** Sus ajustes si está instalado (para el resumen de la tarjeta). */
   settings: VozSettings | null;
+  /** Sin instalar: lo que Windows tiene puesto en el micrófono que puede
+   * impedir el efecto, o null si nada. */
+  windowsFx: WindowsFx | null;
 }
+
+/** "enhancement": una mejora elegida (Voice Clarity); "effectsOff": las
+ * mejoras de audio apagadas en este micrófono. */
+export type WindowsFx = "enhancement" | "effectsOff";
 
 /** Tipo de banda del ecualizador. */
 export type BandShape = "peak" | "lowShelf" | "highShelf" | "lowCut" | "highCut";

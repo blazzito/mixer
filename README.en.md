@@ -18,6 +18,7 @@ The interface is in Spanish.
 - **Microphone**: a column with the Windows default microphone (you can switch it from there), its volume and mute, a level meter, "Listen to this device", and the apps that are using it, which light up while they receive your voice.
 - **Microphone hotkey**: a key or combination you choose, with three modes (push to talk, toggle mute and push to mute), an optional short sound and an on-screen notice that does not take focus away from your game.
 - **On-screen notices**: when you mute or unmute the microphone with the hotkey, and when the dial changes a channel's volume (a big number with the channel below). They never take focus or receive clicks; in Settings you choose where they appear and which ones are shown.
+- **Mejorar voz** (improve voice): Mixer's own effect on your microphone, for every app. It removes background noise, filters low rumble, closes the mic when you are not talking (gate), equalizes (a large editor with presets and your live voice), softens harsh "s" sounds, levels your voice and limits it so it never clips. Per-microphone settings, your own presets and meters for each stage. See [Mejorar voz](#mejorar-voz).
 - **Quick mixer**: one click on the tray icon opens a small window next to it with the Master and the channels (volume and mute). Double click opens the full Mixer.
 - **Drag apps** that are playing audio from one channel to another (or back to "Sin asignar", unassigned). Mixer remembers each app's channel by its executable.
 - **Level meters** per channel, for the Master and for the microphone (only while the window is visible).
@@ -31,7 +32,7 @@ The interface is in Spanish.
 ## Install
 
 1. Download `Mixer_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/blazzito/mixer/releases/latest).
-2. Run it. It installs for your user only and does not ask for administrator rights.
+2. Run it. It installs for your user only and does not ask for administrator rights (only Mejorar voz asks, when you install it on a microphone).
 
 The installer is not code-signed, so Windows SmartScreen may show a warning. To continue: **More info → Run anyway**.
 
@@ -46,10 +47,10 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 - **What it writes on your computer:**
   - `%APPDATA%\Mixer\` (`config.json`, its backup `config.json.bak`, and logs in `logs\`, at most 5 files of 1 MB). A file that cannot be read is set aside as `<name>.dañado` instead of being deleted. The development build uses `%APPDATA%\Mixer-dev\`.
   - The `Mixer` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Start with Windows). Turning the option off also deletes its entry in `...\Explorer\StartupApproved\Run`. The uninstaller removes both.
-  - It never writes to `HKLM`.
-- **No administrator rights, drivers or services.** It does not install virtual audio devices.
+  - With Mejorar voz: each microphone's settings in `HKLM\SOFTWARE\Mixer\Voz\Micros\{microphone}` (the Mejorar voz installer lets your user change them). Everything else is written only by that installer; see [Mejorar voz](#mejorar-voz).
+- **No administrator rights, drivers or services.** The only exception is installing, updating or removing Mejorar voz, which asks for permission through the Windows prompt (UAC) each time. It does not install virtual audio devices.
 - **Does not touch other processes:** no code injection, no reading their memory. For each app it only queries its executable path (with `PROCESS_QUERY_LIMITED_INFORMATION`) to show its name and icon.
-- **Does not record audio.** The meters only read the peak level that Windows exposes.
+- **Does not record audio.** The meters only read the peak level that Windows exposes. Mejorar voz processes your voice on the fly inside Windows audio, without saving it; it only hands Mixer levels and a 64-band spectrum for its meters, and only while you are looking at its panel.
 - **Only the volume keys.** For the dial to move a channel, Mixer registers volume up, volume down and mute as Windows hotkeys (`RegisterHotKey`) only while a channel is marked. Windows only tells it about those three keys: Mixer never sees any other key. It lives in [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Microphone hotkey without watching your keyboard.** The hotkey you choose is registered with `RegisterHotKey`: Windows only tells Mixer about that combination. To know when you release it (in the hold modes), while it is held Mixer checks the state of that key and no other. It lives in [`src-tauri/src/audio/mic_hotkey.rs`](src-tauri/src/audio/mic_hotkey.rs).
 - **Microphone opened without reading the audio.** Windows only computes a microphone's level while something has it open. So, while the Mixer window is focused, Mixer opens it without ever requesting the audio samples: it cannot hear, record or save anything. Windows then shows its "microphone in use" icon. Microphones that Windows reports as Bluetooth are not opened, because that would switch the headset to call mode.
@@ -62,15 +63,22 @@ Windows remembers, for each app, which output device it should play on and at wh
 
 If something ends up in a strange state, **Reset Windows audio...** returns every app to the Windows default output.
 
-## Improving your microphone
+## Mejorar voz
 
-Mixer does not process audio, so it cannot remove noise from or equalize your microphone: that needs a filter installed in the system, which requires administrator rights. If you want it, these free tools work fine alongside Mixer:
+Mejorar voz is a Windows audio effect (an APO) made by Mixer, installed on the real microphone: what you say already comes out improved to any app, with no virtual microphone. The stages run in this order: low-cut filter, noise suppression ([nnnoiseless](https://github.com/jneem/nnnoiseless), RNNoise in Rust), gate, equalizer, de-esser, leveler, gain and a fixed limiter.
 
-- [Equalizer APO](https://sourceforge.net/projects/equalizerapo/): a system-wide equalizer that also works on microphones. During setup you choose which devices it applies to (and the computer restarts).
-- [Peace](https://sourceforge.net/projects/peace-equalizer-apo-extension/): a graphical interface for Equalizer APO, with presets and a visual equalizer.
-- [noise-suppression-for-voice](https://github.com/werman/noise-suppression-for-voice): noise suppression with RNNoise. It loads as a VST plugin inside Equalizer APO on the microphone; its page explains how.
+For Windows to load it, some system locations must be written, so **installing it on a microphone asks for administrator rights**. A separate helper does it (`mixer-voz-setup.exe`); Mixer itself still never runs as administrator. The helper only touches:
 
-They are installed separately and are projects by other authors (under GPL or similar licenses); Mixer does not bundle or control them. Whatever you set up in them applies to the Windows microphone, and Mixer keeps seeing and managing that same microphone.
+- `%ProgramFiles%\Mixer\Voz\`: the effect's DLL, in a folder only administrators can change.
+- The effect's registration in `HKLM\SOFTWARE\Classes` (its CLSID and `AudioEngine\AudioProcessingObjects`).
+- A few effect values of the chosen microphone (`FxProperties`), backing up what was there in `HKLM\SOFTWARE\Mixer\Voz\Respaldo`. If Windows will not load the effect otherwise, it also removes the chosen Windows enhancement (such as Voice Clarity) or turns audio enhancements on if they were off; Mixer warns you first.
+- `HKLM\SOFTWARE\Mixer\Voz\Micros`: each microphone's settings.
+
+It then restarts the Windows audio service (sound cuts out for a few seconds). Mixer checks the helper's SHA-256 fingerprint before running it.
+
+**Removing it** (in the panel, "Quitar de este micrófono") leaves the microphone exactly as it was, from the backup. **Uninstalling Mixer** also removes it from every microphone, with the same permission prompt.
+
+Limits: no echo cancellation, it does not apply to apps that open the microphone in exclusive or raw mode, and it is the same effect for every app.
 
 ## Build from source
 
@@ -96,6 +104,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo audit            # cargo install cargo-audit
 cargo deny check       # cargo install cargo-deny
+
+cd ..\voz             # the same in voz
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo audit
+cargo deny check
 ```
 
 ## Releasing (maintainer)

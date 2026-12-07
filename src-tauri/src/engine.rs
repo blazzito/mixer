@@ -97,6 +97,8 @@ pub trait UiSink: Send + 'static {
     fn mic_osd(&self, _muted: bool, _position: OsdPosition, _hold: bool) {}
     /// Quita el aviso (se soltó el atajo).
     fn mic_osd_hide(&self) {}
+    /// El micrófono cambió de silencio mientras se mantiene el atajo.
+    fn mic_osd_held_muted(&self, _muted: bool) {}
     /// Aviso en pantalla del volumen de un canal (lo movió el dial).
     fn volume_osd(&self, _view: VolumeOsd, _position: OsdPosition) {}
 }
@@ -1606,6 +1608,18 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     fn emit_mic(&self) {
         self.ui.emit(events::MIC_CHANGED, self.mic_json());
+        if self.mic_osd_held {
+            // Si cambió el silencio, que el aviso que se queda diga lo actual
+            // (el hilo del aviso ignora lo que no cambia).
+            let muted = self
+                .mic
+                .as_ref()
+                .and_then(|m| m.volume.as_ref())
+                .and_then(|v| v.muted().ok());
+            if let Some(muted) = muted {
+                self.ui.mic_osd_held_muted(muted);
+            }
+        }
     }
 
     /// Vuelve a enumerar las sesiones. Devuelve los exes que tienen sesiones nuevas.

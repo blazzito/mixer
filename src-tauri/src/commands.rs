@@ -289,15 +289,19 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
 
     let requester = engine.requester();
     let mic = voz_mic(&engine).await?;
-    let exe = voz::setup_exe().ok_or("Falta el instalador de Mejorar voz.")?;
     let args = match task {
         SetupTask::Install => voz::install_args(&mic),
         SetupTask::Remove => voz::remove_args(&mic),
     }
     .ok_or("Micrófono no válido.")?;
-    let outcome = tauri::async_runtime::spawn_blocking(move || elevate::run(&exe, &args))
-        .await
-        .map_err(|_| "El instalador no respondió.".to_string())?;
+    // Leer y comprobar el ayudante (varios MB) fuera del hilo de comandos.
+    // Queda bloqueado contra escritura hasta que termina.
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let setup = voz::verified_setup()?;
+        Ok::<_, String>(elevate::run(&setup.path, &args))
+    })
+    .await
+    .map_err(|_| "El instalador no respondió.".to_string())??;
     // Pase lo que pase, la tarjeta muestra el estado real.
     let _ = tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
     let verb = match task {
@@ -307,6 +311,10 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
     match outcome {
         Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
         Ok(Elevated::Cancelled) => Err("Cancelado: no se cambió nada.".into()),
+        Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(
+            "Este micrófono ya trae un efecto de audio del fabricante y Mejorar voz todavía no puede convivir con él. No se cambió nada."
+                .into(),
+        ),
         Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => {
             Err("Windows no cargó Mejorar voz en este micrófono. Quedó como estaba.".into())
         }

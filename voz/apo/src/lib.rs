@@ -99,8 +99,7 @@ impl Section {
                 None,
             )
         };
-        if let Err(e) = made {
-            diag(&format!("medidores: permisos: {e}"));
+        if made.is_err() {
             return None;
         }
         let attributes = SECURITY_ATTRIBUTES {
@@ -122,17 +121,10 @@ impl Section {
         };
         // SAFETY: `sd` lo reservó ConvertString…, se libera una vez.
         let _ = unsafe { LocalFree(Some(HLOCAL(sd.0))) };
-        let handle = match handle {
-            Ok(h) => h,
-            Err(e) => {
-                diag(&format!("medidores: crear {name}: {e}"));
-                return None;
-            }
-        };
+        let handle = handle.ok()?;
         // SAFETY: `handle` es una sección válida de al menos `bytes` bytes.
         let view = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, bytes) };
         if view.Value.is_null() {
-            diag(&format!("medidores: ver {name}: {:?}", windows::core::Error::from_thread()));
             // SAFETY: handle propio, cerrado una vez.
             let _ = unsafe { CloseHandle(handle) };
             return None;
@@ -184,41 +176,6 @@ impl Drop for Section {
     }
 }
 
-/// Diagnóstico de las pruebas: anota en `%TEMP%\mixer-voz.log` del motor de
-/// audio (LocalService) lo que pide Windows. Nunca en tiempo real, salvo el
-/// primer APOProcess. Se quitará antes de publicar.
-pub(crate) fn diag(message: &str) {
-    use std::io::Write;
-    let _ = catch_unwind(|| {
-        let path = std::env::temp_dir().join("mixer-voz.log");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let pid = std::process::id();
-            let _ = writeln!(file, "[{pid}] {message}");
-        }
-    });
-}
-
-fn describe(media: &IAudioMediaType) -> String {
-    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
-    // SAFETY: `f` es un destino válido.
-    match unsafe { media.GetUncompressedAudioFormat(&mut f) } {
-        Ok(()) => format!(
-            "tipo={:?} canales={} contenedor={}B bits={} hz={} mascara={:#x}",
-            f.guidFormatType,
-            f.dwSamplesPerFrame,
-            f.dwBytesPerSampleContainer,
-            f.dwValidBitsPerSample,
-            f.fFramesPerSecond,
-            f.dwChannelMask
-        ),
-        Err(e) => format!("(sin formato: {e})"),
-    }
-}
-
 /// Ejecuta `f` sin dejar que un pánico cruce a Windows.
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
@@ -240,21 +197,17 @@ pub unsafe extern "system" fn DllGetClassObject(
         if rclsid.is_null() || riid.is_null() || ppv.is_null() {
             return E_POINTER;
         }
-        // SAFETY: no son nulos y apuntan a GUID de quien llama.
-        let (clsid, iid) = unsafe { (*rclsid, *riid) };
-        diag(&format!("DllGetClassObject clsid={clsid:?} iid={iid:?}"));
+        // SAFETY: no es nulo y apunta a un GUID de quien llama.
+        let clsid = unsafe { *rclsid };
         // SAFETY: `ppv` no es nulo y COM lo da para escribir la respuesta.
         unsafe { *ppv = std::ptr::null_mut() };
         if clsid != CLSID_MIXER_VOZ {
-            diag("  -> CLASS_E_CLASSNOTAVAILABLE");
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let factory: IClassFactory = Factory.into();
         // SAFETY: `riid` y `ppv` no son nulos; `query` deja en `ppv` la
         // interfaz pedida (con su referencia) o nulo.
-        let hr = unsafe { factory.query(riid, ppv) };
-        diag(&format!("  -> {hr:?}"));
-        hr
+        unsafe { factory.query(riid, ppv) }
     })
 }
 
@@ -282,10 +235,6 @@ impl IClassFactory_Impl for Factory_Impl {
             unsafe { *ppv = std::ptr::null_mut() };
             // SAFETY: `riid` no es nulo (comprobado arriba).
             let iid = unsafe { *riid };
-            diag(&format!(
-                "CreateInstance iid={iid:?} exterior={}",
-                outer.is_some()
-            ));
             let apo: IAudioProcessingObject = VozApo::default().into();
             let Some(outer) = outer.as_ref() else {
                 // SAFETY: `riid` y `ppv` no son nulos.
@@ -326,7 +275,6 @@ struct Locked {
     live: Arc<Live>,
     /// Versión de los ajustes que ya tiene `voice`.
     seen: u64,
-    logged: bool,
 }
 
 #[implement(
@@ -412,7 +360,6 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
 
     fn GetRegistrationProperties(&self) -> Result<*mut APO_REG_PROPERTIES> {
         guard(Err(E_FAIL.into()), || {
-            diag("GetRegistrationProperties");
             let props = APO_REG_PROPERTIES {
                 clsid: CLSID_MIXER_VOZ,
                 Flags: APO_FLAG_DEFAULT,
@@ -444,9 +391,7 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
 
     fn Initialize(&self, size: u32, data: *const u8) -> Result<()> {
         guard(Err(E_FAIL.into()), || {
-            diag(&format!("Initialize size={size}"));
             if data.is_null() || (size as usize) < size_of::<APOInitBaseStruct>() {
-                diag("  -> E_INVALIDARG");
                 return Err(E_INVALIDARG.into());
             }
             let mut state = self.state();
@@ -455,9 +400,7 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
             }
             // SAFETY: `data` no es nulo y tiene `size` bytes (lo da Windows).
             let mic = unsafe { endpoint_guid(size, data) };
-            diag(&format!("  micrófono {mic:?}"));
             let live = Live::new(mic);
-            diag(&format!("  ajustes {:?}", live.get()));
             state.live = Some(live);
             Ok(())
         })
@@ -471,11 +414,6 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
         guard(Err(E_FAIL.into()), || {
             let requested = requested.ok()?;
             let ok = float_format(requested).is_some();
-            diag(&format!(
-                "IsFormatSupported {} -> {}",
-                describe(requested),
-                if ok { "S_OK" } else { "NO" }
-            ));
             match ok {
                 true => Ok(requested.clone()),
                 false => Err(APOERR_FORMAT_NOT_SUPPORTED.into()),
@@ -510,8 +448,7 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
         outputs: u32,
         output: *const *const APO_CONNECTION_DESCRIPTOR,
     ) -> Result<()> {
-        let result = guard(Err(E_FAIL.into()), || {
-            diag(&format!("LockForProcess in={inputs} out={outputs}"));
+        guard(Err(E_FAIL.into()), || {
             if inputs != 1 || outputs != 1 || input.is_null() || output.is_null() {
                 return Err(APOERR_NUM_CONNECTIONS_INVALID.into());
             }
@@ -526,13 +463,6 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             let (Some(in_media), Some(out_media)) = (&*input.pFormat, &*output.pFormat) else {
                 return Err(E_POINTER.into());
             };
-            diag(&format!(
-                "  entrada {} max={} / salida {} max={}",
-                describe(in_media),
-                input.u32MaxFrameCount,
-                describe(out_media),
-                output.u32MaxFrameCount
-            ));
             let (Some(in_fmt), Some(out_fmt)) = (float_format(in_media), float_format(out_media))
             else {
                 return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
@@ -555,15 +485,6 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             let voice =
                 Voice::new(rate, channels, live.get()).ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
             live::mark_loaded(live.mic());
-            diag(&format!(
-                "  cadena lista: ruido {}, retraso {} cuadros",
-                if voice.has_denoise() {
-                    "sí"
-                } else {
-                    "no (formato)"
-                },
-                voice.latency()
-            ));
             state.locked = Some(Locked {
                 channels,
                 max_frames: input.u32MaxFrameCount as usize,
@@ -571,12 +492,9 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
                 voice,
                 live,
                 seen,
-                logged: false,
             });
             Ok(())
-        });
-        diag(&format!("  LockForProcess -> {result:?}"));
-        result
+        })
     }
 
     fn UnlockForProcess(&self) -> Result<()> {
@@ -613,13 +531,6 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             let Some(locked) = locked else {
                 return;
             };
-            if !locked.logged {
-                locked.logged = true;
-                diag(&format!(
-                    "APOProcess primero: cuadros={}",
-                    input.u32ValidFrameCount
-                ));
-            }
             let frames = (input.u32ValidFrameCount as usize).min(locked.max_frames);
             let len = frames * locked.channels;
             output.u32ValidFrameCount = frames as u32;

@@ -124,7 +124,8 @@ pub struct MicHotkey {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OsdPosition {
-    /// Sin aviso.
+    /// "No" de la 0.3.0. Al cargar se convierte (`fold_legacy_osd`); si
+    /// aun así llega a los avisos, se trata como `BottomRight`.
     Off,
     /// Junto a la bandeja, donde sale el mezclador pequeño.
     #[default]

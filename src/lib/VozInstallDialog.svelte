@@ -6,6 +6,8 @@
 
   let { micName }: { micName: string } = $props();
 
+  const enhancements = $derived(mixer.data?.mic.voz?.windowsFx ?? null);
+
   let dialog: HTMLDialogElement | undefined = $state();
   let cancelButton: HTMLButtonElement | undefined = $state();
 
@@ -48,12 +50,21 @@
       <ul>
         <li>Windows te pedirá permiso de administrador, solo para instalarlo.</li>
         <li>El audio de Windows se reiniciará unos segundos.</li>
-        <li>
-          Si este micrófono usa mejoras de Windows (como Voice Clarity) que lo impiden, se quitan en
-          él. Vuelven si quitas Mejorar voz.
-        </li>
         <li>Mixer no graba ni guarda tu voz: la procesa al vuelo.</li>
       </ul>
+      {#if enhancements === "enhancement"}
+        <p class="warn">
+          Este micrófono usa una <strong>mejora de audio</strong> de Windows (como Voice Clarity)
+          que puede no dejar funcionar a Mejorar voz. Si hace falta, se quitará en este micrófono;
+          vuelve sola si quitas Mejorar voz.
+        </p>
+      {:else if enhancements === "effectsOff"}
+        <p class="warn">
+          Este micrófono tiene las <strong>Mejoras de audio</strong> de Windows desactivadas, y así
+          Mejorar voz no puede funcionar. Si instalas, se activarán en este micrófono; vuelven a
+          quedar como estaban si quitas Mejorar voz.
+        </p>
+      {/if}
     </div>
     <footer>
       <button type="button" class="secondary" bind:this={cancelButton} onclick={cancel}>
@@ -115,6 +126,15 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+
+  .warn {
+    margin: var(--space-3) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid color-mix(in srgb, var(--warning) 50%, transparent);
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+    color: var(--warning-text);
   }
 
   ul {

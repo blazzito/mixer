@@ -24,6 +24,17 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+/// Las DLL que se carguen después de arrancar (las que piden otras DLL del
+/// sistema) se buscan solo en System32, nunca en la carpeta del ayudante.
+/// Las que importa al arrancar ya van así por `/DEPENDENTLOADFLAG` (build.rs).
+pub fn harden_dll_search() {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: solo cambia el orden de búsqueda de DLL de este proceso.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
 /// El "Generador de extremos de audio": lee la configuración de efectos de
 /// cada dispositivo. Reiniciarlo arrastra al audio de Windows (Audiosrv) y a
 /// lo que dependa de él.

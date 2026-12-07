@@ -1,0 +1,35 @@
+# cargo deny check (antes de cada release) del efecto "Mejorar voz": las
+# mismas reglas que la app (src-tauri/deny.toml). Solo Windows.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Vulnerabilidades conocidas (RustSec): siempre error.
+# Excepciones justificadas, si hacen falta, en `ignore`.
+ignore = []
+
+[licenses]
+# Solo licencias permisivas (nnnoiseless es BSD-3-Clause).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+# El propio Mixer (publish = false) no se revisa como dependencia.
+ignore = true
+
+[bans]
+# Tauri trae versiones duplicadas de varias librerías (windows-sys, etc.):
+# se avisa, pero no se puede corregir desde aquí.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Solo crates.io: nada de registros ni repositorios git desconocidos.
+unknown-registry = "deny"
+unknown-git = "deny"

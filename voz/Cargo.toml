@@ -15,7 +15,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-voz-dsp = { path = "dsp" }
+voz-dsp = { path = "dsp", version = "0.1" }
 windows = "0.62"
 windows-core = "0.62"
 windows-registry = "0.6"
