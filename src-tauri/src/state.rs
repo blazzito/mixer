@@ -208,6 +208,21 @@ pub struct OsdSettings {
     pub volume: bool,
 }
 
+impl OsdSettings {
+    /// `Off` no es una posición válida aquí (solo de la 0.3.0): equivale a
+    /// apagar los avisos, que salen abajo a la derecha si se vuelven a activar.
+    pub fn normalized(self) -> Self {
+        if self.position != OsdPosition::Off {
+            return self;
+        }
+        Self {
+            position: OsdPosition::BottomRight,
+            mic: false,
+            volume: false,
+        }
+    }
+}
+
 impl Default for OsdSettings {
     fn default() -> Self {
         Self {
@@ -238,7 +253,7 @@ impl SettingsPatch {
                 .unwrap_or(current.start_with_windows),
             start_minimized: self.start_minimized.unwrap_or(current.start_minimized),
             theme: self.theme.unwrap_or(current.theme),
-            osd: self.osd.unwrap_or(current.osd),
+            osd: self.osd.map_or(current.osd, OsdSettings::normalized),
         }
     }
 }
@@ -484,16 +499,19 @@ impl Config {
 
     /// Pasa la posición del aviso de la 0.3.0 (dentro del atajo) a la opción
     /// general. Devuelve `true` si había algo que pasar (hay que guardar).
+    /// Con "No" (`Off`) se apagan los dos avisos: quien no quería avisos no
+    /// debe encontrarse el nuevo del volumen. También corrige un `Off` puesto
+    /// a mano en la opción general.
     pub fn fold_legacy_osd(&mut self) -> bool {
-        let Some(legacy) = self.mic_hotkey.as_mut().and_then(|h| h.legacy_osd.take()) else {
-            return false;
-        };
-        if legacy == OsdPosition::Off {
-            self.settings.osd.mic = false;
-        } else {
+        let mut changed = false;
+        if let Some(legacy) = self.mic_hotkey.as_mut().and_then(|h| h.legacy_osd.take()) {
             self.settings.osd.position = legacy;
+            changed = true;
         }
-        true
+        let normalized = self.settings.osd.normalized();
+        changed |= normalized != self.settings.osd;
+        self.settings.osd = normalized;
+        changed
     }
 
     /// Olvida un atajo del micrófono no válido (config editada a mano).
@@ -1029,7 +1047,20 @@ mod tests {
         };
         assert!(c.fold_legacy_osd());
         assert!(!c.settings.osd.mic);
+        assert!(!c.settings.osd.volume, "el aviso nuevo tampoco");
         assert_eq!(c.settings.osd.position, OsdPosition::BottomRight);
+
+        // "off" escrito a mano en la opción general, por la config o la ventana.
+        let mut c = Config::default();
+        c.settings.osd.position = OsdPosition::Off;
+        assert!(c.fold_legacy_osd());
+        assert_eq!(c.settings.osd.position, OsdPosition::BottomRight);
+        assert!(!c.settings.osd.mic && !c.settings.osd.volume);
+        let patch: SettingsPatch =
+            serde_json::from_str(r#"{"osd":{"position":"off","mic":true,"volume":true}}"#).unwrap();
+        let next = patch.apply(&Settings::default());
+        assert_eq!(next.osd.position, OsdPosition::BottomRight);
+        assert!(!next.osd.mic && !next.osd.volume);
     }
 
     #[test]

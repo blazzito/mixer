@@ -6,7 +6,8 @@
 //!
 //! En los modos de mantener pulsado el aviso se queda mientras se mantiene
 //! el atajo ([`show`] con `hold`) y se va al soltar ([`hide`]); al
-//! silenciar/activar se ve un momento y se va solo.
+//! silenciar/activar se ve un momento y se va solo. Si mientras se mantiene
+//! el atajo sale el aviso del volumen, al irse este vuelve el del micrófono.
 //!
 //! La ventana nunca toma el foco ni recibe clics: el juego sigue recibiendo
 //! todo. Se crea la primera vez que hace falta; su interfaz avisa con
@@ -23,8 +24,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::engine::VolumeOsd;
@@ -39,6 +40,8 @@ const VOLUME_SIZE: (f64, f64) = (168.0, 104.0);
 /// Separación con el borde del área de trabajo.
 const MARGIN: f64 = 16.0;
 const VISIBLE_FOR: Duration = Duration::from_millis(1300);
+/// Espera al cambiar de tipo de aviso, para que la interfaz lo dibuje.
+const KIND_SWITCH: Duration = Duration::from_millis(60);
 
 enum Notice {
     /// Con `hold`, se queda hasta `Hide` (se mantiene el atajo).
@@ -150,6 +153,19 @@ struct Worker {
     ready: bool,
     /// Cada aviso o `Hide` lo incrementa: solo vence el último.
     generation: u64,
+    /// El aviso del micrófono mientras se mantiene el atajo: si encima sale
+    /// uno breve (el del volumen), al vencer vuelve este en vez de ocultarse.
+    held: Option<(bool, OsdPosition)>,
+    /// Lo que está en pantalla es `held` (y no un aviso breve).
+    showing_held: bool,
+    /// Tipo del último aviso dibujado, para no enseñar el anterior al cambiar.
+    last_kind: Option<Kind>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Mic,
+    Volume,
 }
 
 impl Worker {
@@ -160,6 +176,9 @@ impl Worker {
             pending: None,
             ready: false,
             generation: 0,
+            held: None,
+            showing_held: false,
+            last_kind: None,
         }
     }
 
@@ -167,14 +186,24 @@ impl Worker {
         while let Ok(command) = rx.recv() {
             match command {
                 Command::Show { notice, position } => {
+                    if let Notice::Mic { muted, hold } = notice {
+                        self.held = hold.then_some((muted, position));
+                    }
                     self.pending = Some((notice, position));
                     self.present_or_create();
                 }
                 Command::Hide => {
-                    self.pending = None;
-                    self.generation += 1;
-                    if let Some(window) = self.window() {
-                        let _ = window.hide();
+                    self.held = None;
+                    if matches!(self.pending, Some((Notice::Mic { hold: true, .. }, _))) {
+                        self.pending = None;
+                    }
+                    // Un aviso breve encima (el del volumen) se va a su tiempo.
+                    if self.showing_held {
+                        self.showing_held = false;
+                        self.generation += 1;
+                        if let Some(window) = self.window() {
+                            let _ = window.hide();
+                        }
                     }
                 }
                 Command::Ready => {
@@ -182,7 +211,11 @@ impl Worker {
                     self.present_or_create();
                 }
                 Command::Expire(generation) if generation == self.generation => {
-                    if let Some(window) = self.window() {
+                    if let Some((muted, position)) = self.held {
+                        let notice = Notice::Mic { muted, hold: true };
+                        self.pending = Some((notice, position));
+                        self.present_or_create();
+                    } else if let Some(window) = self.window() {
                         let _ = window.hide();
                     }
                 }
@@ -223,7 +256,7 @@ impl Worker {
             Ok(window) => {
                 let _ = window.set_ignore_cursor_events(true);
             }
-            Err(e) => logs::warn(&format!("No se pudo crear el aviso del micrófono: {e}")),
+            Err(e) => logs::warn(&format!("No se pudo crear la ventana de avisos: {e}")),
         }
     }
 
@@ -231,10 +264,25 @@ impl Worker {
         let Some((notice, position)) = self.pending.take() else {
             return;
         };
+        let kind = match notice {
+            Notice::Mic { .. } => Kind::Mic,
+            Notice::Volume(_) => Kind::Volume,
+        };
+        let visible = window.is_visible().unwrap_or(false);
+        if visible && self.last_kind != Some(kind) {
+            // Que no se vea el aviso anterior estirado al nuevo tamaño.
+            let _ = window.hide();
+        }
         self.place(window, position, notice.size());
         let _ = window.emit_to(OSD_WINDOW, OSD_SHOW, notice.payload());
+        if self.last_kind != Some(kind) {
+            // Tiempo para que la interfaz dibuje el nuevo tipo antes de verse.
+            std::thread::sleep(KIND_SWITCH);
+            self.last_kind = Some(kind);
+        }
         let _ = window.show();
         self.generation += 1;
+        self.showing_held = notice.hold();
         if notice.hold() {
             return;
         }
@@ -260,13 +308,17 @@ impl Worker {
             .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
             .or_else(|| window.primary_monitor().ok().flatten());
         let Some(monitor) = monitor else {
+            // Sin monitor no hay posición, pero el tamaño sí debe cambiar.
+            let _ = window.set_size(LogicalSize::new(width_l, height_l));
             return;
         };
-        let _ = window.set_size(LogicalSize::new(width_l, height_l));
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
         let w = (width_l * scale).round() as i32;
         let h = (height_l * scale).round() as i32;
+        // En píxeles físicos del monitor de destino, que puede tener otra
+        // escala que el monitor donde estaba la ventana.
+        let _ = window.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
         let margin = (MARGIN * scale).round() as i32;
         let (left, top) = (area.position.x, area.position.y);
         let (width, height) = (area.size.width as i32, area.size.height as i32);

@@ -3,6 +3,17 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.4.0
+
+- Aviso de volumen: al mover con el dial o las teclas de volumen el canal
+  marcado, aparece un aviso con el volumen en grande y el nombre del canal
+  debajo (o "Silenciado").
+- Nueva sección "Avisos en pantalla" en Configuración: elige dónde salen
+  los avisos y activa o desactiva por separado el del micrófono y el del
+  volumen.
+- En el atajo del micrófono con silenciar/activar, el aviso dura su tiempo
+  aunque sueltes la tecla.
+
 ## 0.3.0
 
 - Atajo del micrófono: elige una tecla o combinación en Configuración y su

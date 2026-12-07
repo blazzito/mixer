@@ -613,11 +613,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
         if let Err(e) = engine.sync_volume_keys() {
             engine.warnings.push(e.to_string());
         }
-        if engine.config.drop_invalid_mic_hotkey() {
-            engine.mark_dirty();
-        }
+        // Antes de descartar un atajo no válido, que se llevaría su posición.
         if engine.config.fold_legacy_osd() {
             // Config de la 0.3.0: la posición del aviso pasa a la opción general.
+            engine.mark_dirty();
+        }
+        if engine.config.drop_invalid_mic_hotkey() {
             engine.mark_dirty();
         }
         if let Err(e) = engine.sync_mic_hotkey() {
