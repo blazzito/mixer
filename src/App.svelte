@@ -94,7 +94,9 @@
       </div>
     {/if}
 
-    <main class="board" bind:this={board}>
+    <main class="workspace">
+      <!-- Solo esto se desplaza; la franja de botones queda fija a la derecha. -->
+      <div class="board" bind:this={board}>
       <MicColumn />
 
       <Column
@@ -175,6 +177,7 @@
         </Column>
         </div>
       {/each}
+      </div>
 
       <div class="rail">
         <button
@@ -245,12 +248,23 @@
     height: calc(100vh - var(--titlebar-h));
   }
 
-  .board {
+  .workspace {
     flex: 1;
     display: flex;
     gap: var(--space-3);
     min-height: 0;
     padding: var(--space-4);
+  }
+
+  /* El margen negativo con su padding deja ver los anillos de foco de las
+     columnas sin que el scroll los recorte. */
+  .board {
+    flex: 1;
+    display: flex;
+    gap: var(--space-3);
+    min-width: 0;
+    margin: -4px;
+    padding: 4px;
     overflow-x: auto;
     overflow-y: hidden;
   }

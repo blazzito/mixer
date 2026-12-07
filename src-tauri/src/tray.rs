@@ -6,7 +6,8 @@
 //! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::autostart;
 use crate::engine::{EngineHandle, Request};
@@ -190,15 +191,22 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
+            } => single_click(tray.app_handle()),
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                // Anula el clic simple que aún espera y el que llega al soltar.
+                CLICKS.fetch_add(1, Ordering::Relaxed);
+                SKIP_NEXT_UP.store(true, Ordering::Relaxed);
                 show_main(tray.app_handle());
             }
+            _ => {}
         })
         .build(app)?;
 
@@ -288,6 +296,33 @@ pub fn reconcile_autostart(wanted: bool) -> bool {
         logs::warn(&e);
         wanted
     })
+}
+
+// --- Clics en el icono ------------------------------------------------------------
+
+/// Windows manda, en un doble clic: clic (al soltar), doble clic y otro clic
+/// al soltar. El clic simple espera este tiempo (el de doble clic por
+/// defecto de Windows) para saber si viene un doble clic.
+const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(500);
+/// Cada clic o doble clic lo incrementa: un clic simple pendiente solo actúa
+/// si nadie más hizo clic mientras esperaba.
+static CLICKS: AtomicU64 = AtomicU64::new(0);
+/// El clic al soltar que sigue a un doble clic no cuenta.
+static SKIP_NEXT_UP: AtomicBool = AtomicBool::new(false);
+
+fn single_click(app: &AppHandle) {
+    if SKIP_NEXT_UP.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let click = CLICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(DOUBLE_CLICK_WAIT);
+        if CLICKS.load(Ordering::Relaxed) == click {
+            // Por ahora la ventana completa; luego, el mezclador pequeño.
+            show_main(&app);
+        }
+    });
 }
 
 // --- Ventana -------------------------------------------------------------------
