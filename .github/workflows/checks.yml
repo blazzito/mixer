@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# En un pull request, un push nuevo cancela la pasada anterior. En main no:
+# cada commit termina su pasada (y guarda la caché para la siguiente).
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
