@@ -139,6 +139,39 @@ export interface VozMeters {
 export type VozBlock = "gate" | "eq" | "deEsser" | "level";
 
 /** Todos los ajustes de "Mejorar voz" de un micrófono (Rust los acota). */
+/** Ajustes de "Mejorar sonido" en una salida (Rust los valida y acota). */
+export interface SoundSettings {
+  enabled: boolean;
+  eq: boolean;
+  bands: VozBand[];
+  level: boolean;
+  /** 0-100. */
+  levelAmount: number;
+  /** "Subir volumen". */
+  boost: boolean;
+  /** 100-300 %. */
+  boostPct: number;
+  /** "Protección de oídos". */
+  protect: boolean;
+  /** Tope en dB bajo el máximo (1-30). */
+  protectDb: number;
+}
+
+/** Una salida con su estado de "Mejorar sonido" (Configuración). */
+export interface SoundOutput {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  sound: { state: VozState; settings: SoundSettings | null };
+}
+
+/** Configuración > Dispositivos: salidas con su Mejorar sonido y
+ * micrófonos con el estado de su Mejorar voz. */
+export interface DevicesOverview {
+  outputs: SoundOutput[];
+  inputs: { id: string; name: string; kind: DeviceKind; voz: VozState }[];
+}
+
 export interface VozSettings {
   enabled: boolean;
   highPass: boolean;
@@ -208,6 +241,8 @@ export interface MixerState {
   mic: MicState;
   /** Preajustes propios del ecualizador de "Mejorar voz". */
   vozPresets: VozPreset[];
+  /** Preajustes propios del ecualizador de "Mejorar sonido". */
+  soundPresets: VozPreset[];
   warnings: string[];
 }
 
@@ -299,6 +334,7 @@ export const api = {
   checkUpdates: () => invoke("check_updates"),
   dismissUpdateNotes: () => invoke("dismiss_update_notes"),
   appVersion: () => invoke<string>("app_version"),
+  releaseNotes: () => invoke<UpdateNotes>("release_notes"),
   // Barra de título propia (solo actúan sobre esta ventana).
   windowMinimize: () => invoke("window_minimize"),
   windowToggleMaximize: () => invoke("window_toggle_maximize"),
@@ -331,6 +367,15 @@ export const api = {
   /** null mientras no lleguen (nadie usa el micrófono, o el efecto aún no vio el aviso). */
   getVozMeters: () => invoke<VozMeters | null>("get_voz_meters"),
   stopVozMeters: () => invoke("stop_voz_meters"),
+  getDevicesOverview: () => invoke<DevicesOverview>("get_devices_overview"),
+  getSoundSettings: (deviceId: string) => invoke<SoundSettings>("get_sound_settings", { deviceId }),
+  setSoundSettings: (deviceId: string, settings: SoundSettings) =>
+    invoke("set_sound_settings", { deviceId, settings }),
+  installSound: (deviceId: string) => invoke("install_sound", { deviceId }),
+  removeSound: (deviceId: string) => invoke("remove_sound", { deviceId }),
+  saveSoundPreset: (name: string, bands: VozBand[]) =>
+    invoke("save_sound_preset", { name, bands }),
+  deleteSoundPreset: (name: string) => invoke("delete_sound_preset", { name }),
   saveVozPreset: (name: string, bands: VozBand[]) => invoke("save_voz_preset", { name, bands }),
   deleteVozPreset: (name: string) => invoke("delete_voz_preset", { name }),
   /** Canal que mueve el dial (las teclas de volumen); null = ninguno. */

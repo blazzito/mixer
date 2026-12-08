@@ -23,6 +23,7 @@ fn main() {
         "check_updates",
         "dismiss_update_notes",
         "app_version",
+        "release_notes",
         "window_minimize",
         "window_toggle_maximize",
         "window_close",
@@ -50,6 +51,13 @@ fn main() {
         "stop_voz_meters",
         "save_voz_preset",
         "delete_voz_preset",
+        "get_devices_overview",
+        "get_sound_settings",
+        "set_sound_settings",
+        "install_sound",
+        "remove_sound",
+        "save_sound_preset",
+        "delete_sound_preset",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(commands));

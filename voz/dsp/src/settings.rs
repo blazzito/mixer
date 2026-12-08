@@ -105,7 +105,7 @@ impl Band {
         }
     }
 
-    fn clamped(self) -> Self {
+    pub(crate) fn clamped(self) -> Self {
         Self {
             hz: self.hz.clamp(BAND_HZ.0, BAND_HZ.1),
             db: self.db.clamp(BAND_DB.0, BAND_DB.1),
@@ -190,8 +190,40 @@ impl Default for Settings {
 }
 
 /// DWORD del registro con signo (se guarda en complemento a dos).
-fn signed(v: u32) -> i32 {
+pub(crate) fn signed(v: u32) -> i32 {
     v as i32
+}
+
+/// Las bandas del ecualizador (`Eq1Hz`…); lo que falta, de `defaults`.
+pub(crate) fn read_bands(
+    read: &impl Fn(&str) -> Option<u32>,
+    defaults: [Band; BANDS],
+) -> [Band; BANDS] {
+    let mut bands = defaults;
+    for (n, band) in bands.iter_mut().enumerate() {
+        let field = |f: &str| read(&ids::band_value(n + 1, f));
+        *band = Band {
+            on: field(ids::BAND_ON).map_or(band.on, |v| v != 0),
+            shape: field(ids::BAND_SHAPE)
+                .and_then(Shape::from_code)
+                .unwrap_or(band.shape),
+            hz: field(ids::BAND_HZ).unwrap_or(band.hz),
+            db: field(ids::BAND_DB).map_or(band.db, signed),
+            q: field(ids::BAND_Q).unwrap_or(band.q),
+        };
+    }
+    bands
+}
+
+pub(crate) fn write_bands(bands: &[Band; BANDS], write: &mut impl FnMut(&str, u32)) {
+    for (n, band) in bands.iter().enumerate() {
+        let mut field = |f: &str, v: u32| write(&ids::band_value(n + 1, f), v);
+        field(ids::BAND_ON, u32::from(band.on));
+        field(ids::BAND_SHAPE, band.shape.code());
+        field(ids::BAND_HZ, band.hz);
+        field(ids::BAND_DB, band.db as u32);
+        field(ids::BAND_Q, band.q);
+    }
 }
 
 impl Settings {
@@ -201,19 +233,7 @@ impl Settings {
         let d = Self::default();
         let flag = |name: &str, default: bool| read(name).map_or(default, |v| v != 0);
         let num = |name: &str, default: u32| read(name).unwrap_or(default);
-        let mut bands = d.bands;
-        for (n, band) in bands.iter_mut().enumerate() {
-            let field = |f: &str| read(&ids::band_value(n + 1, f));
-            *band = Band {
-                on: field(ids::BAND_ON).map_or(band.on, |v| v != 0),
-                shape: field(ids::BAND_SHAPE)
-                    .and_then(Shape::from_code)
-                    .unwrap_or(band.shape),
-                hz: field(ids::BAND_HZ).unwrap_or(band.hz),
-                db: field(ids::BAND_DB).map_or(band.db, signed),
-                q: field(ids::BAND_Q).unwrap_or(band.q),
-            };
-        }
+        let bands = read_bands(&read, d.bands);
         Self {
             enabled: flag(ids::ACTIVE_VALUE, d.enabled),
             high_pass: flag(ids::HIGH_PASS_VALUE, d.high_pass),
@@ -254,14 +274,7 @@ impl Settings {
         write(ids::GATE_OPEN_VALUE, s.gate_open_ms);
         write(ids::GATE_CLOSE_VALUE, s.gate_close_ms);
         write(ids::EQ_VALUE, b(s.eq));
-        for (n, band) in s.bands.iter().enumerate() {
-            let mut field = |f: &str, v: u32| write(&ids::band_value(n + 1, f), v);
-            field(ids::BAND_ON, b(band.on));
-            field(ids::BAND_SHAPE, band.shape.code());
-            field(ids::BAND_HZ, band.hz);
-            field(ids::BAND_DB, band.db as u32);
-            field(ids::BAND_Q, band.q);
-        }
+        write_bands(&s.bands, &mut write);
         write(ids::DEESS_VALUE, b(s.deess));
         write(ids::DEESS_AMOUNT_VALUE, s.deess_amount);
         write(ids::LEVEL_VALUE, b(s.level));

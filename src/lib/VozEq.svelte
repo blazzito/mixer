@@ -1,6 +1,8 @@
 <script lang="ts">
   // Editor grande del ecualizador de "Mejorar voz" (dentro del panel de la
-  // tuerca): gráfica con un punto por banda que se arrastra, preajustes,
+  // tuerca) y de "Mejorar sonido" (`kind = "sound"`: sus preajustes, sus
+  // preajustes propios y sin "Escucharme"): gráfica con un punto por banda
+  // que se arrastra, preajustes,
   // "Tono rápido" (graves, medios y agudos de una vez) y una tarjeta por banda
   // con sus números exactos.
   //
@@ -8,7 +10,7 @@
   // (VozPanel lo manda a Rust, que lo valida y acota). Detrás de la curva,
   // "Tu voz ahora": el espectro de lo que le llega al ecualizador.
   import type { BandShape, VozBand, VozPreset } from "./api";
-  import { FLAT, PRESETS, sameBands } from "./eqpresets";
+  import { FLAT, PRESETS, SOUND_PRESETS, sameBands } from "./eqpresets";
   import { bandDb, curveDb, hasGain, logFreqs } from "./eqmath";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
@@ -20,6 +22,7 @@
     presets,
     onchange,
     onback,
+    kind = "voz",
   }: {
     bands: VozBand[];
     /** Interruptor del bloque ecualizador. */
@@ -30,7 +33,12 @@
     presets: VozPreset[];
     onchange: (patch: { bands?: VozBand[]; eq?: boolean }) => void;
     onback: () => void;
+    /** De qué efecto es: cambia los preajustes y el botón de volver. */
+    kind?: "voz" | "sound";
   } = $props();
+
+  const sound = $derived(kind === "sound");
+  const builtIn = $derived(sound ? SOUND_PRESETS : PRESETS);
 
   const HZ = { min: 20, max: 20_000 };
   const DB_MAX = 15; // Rust acota cada banda a ±15 dB.
@@ -268,7 +276,7 @@
     edit(next);
   }
 
-  const activePreset = $derived(PRESETS.find((p) => sameBands(p.bands, bands))?.name ?? null);
+  const activePreset = $derived(builtIn.find((p) => sameBands(p.bands, bands))?.name ?? null);
   const activeOwn = $derived(presets.find((p) => sameBands(p.bands, bands))?.name ?? null);
 
   // --- Tu voz ahora --------------------------------------------------------------
@@ -319,7 +327,8 @@
     const name = saveName.trim();
     if (!name) return;
     try {
-      await mixer.saveVozPreset(name, copy(bands));
+      if (sound) await mixer.saveSoundPreset(name, copy(bands));
+      else await mixer.saveVozPreset(name, copy(bands));
       saving = false;
     } catch (e) {
       mixer.showError(e);
@@ -328,7 +337,8 @@
 
   async function deletePreset(name: string): Promise<void> {
     try {
-      await mixer.deleteVozPreset(name);
+      if (sound) await mixer.deleteSoundPreset(name);
+      else await mixer.deleteVozPreset(name);
     } catch (e) {
       mixer.showError(e);
     }
@@ -347,7 +357,7 @@
 <header>
   <button type="button" class="back" onclick={onback}>
     <Icon name="chevron" size={14} />
-    Mejorar voz
+    {sound ? "Mejorar sonido" : "Mejorar voz"}
   </button>
   <h2 id="voz-panel-title">Ecualizador</h2>
   <input
@@ -365,7 +375,9 @@
     class="tool"
     class:on={comparing}
     disabled={!on && !comparing}
-    title="Mantén pulsado para oír tu voz sin el ecualizador"
+    title={sound
+      ? "Mantén pulsado para oír el sonido sin el ecualizador"
+      : "Mantén pulsado para oír tu voz sin el ecualizador"}
     onpointerdown={(e) => {
       if (e.button === 0) compareStart();
     }}
@@ -385,6 +397,7 @@
   >
     {comparing ? "Sin ecualizador…" : "Mantener para comparar"}
   </button>
+  {#if !sound}
   <button
     type="button"
     class="tool"
@@ -397,6 +410,7 @@
     <Icon name="headphones" size={15} />
     Escucharme
   </button>
+  {/if}
   {#if saving}
     <form
       class="save"
@@ -431,7 +445,7 @@
 
 <div class="presets" role="group" aria-label="Preajustes">
   <span class="label">Preajustes</span>
-  {#each PRESETS as p (p.name)}
+  {#each builtIn as p (p.name)}
     <button
       type="button"
       class="chip"

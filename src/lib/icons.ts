@@ -73,6 +73,8 @@ export const ICONS = {
   muted: ["M11 5 6 9H3v6h3l5 4z", "M16 9l6 6M22 9l-6 6"],
   chevron: ["M6 9l6 6 6-6"],
   warning: ["M12 3 22 20H2z", "M12 10v4M12 17h.01"],
+  info: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z", "M12 11v6M12 7.5h.01"],
+  bell: ["M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0"],
   close: ["M6 6l12 12M18 6 6 18"],
   gear: [gearPath(), "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"],
   plus: ["M12 5v14M5 12h14"],

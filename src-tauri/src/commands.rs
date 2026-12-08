@@ -28,6 +28,7 @@ pub const NAMES: &[&str] = &[
     "check_updates",
     "dismiss_update_notes",
     "app_version",
+    "release_notes",
     "window_minimize",
     "window_toggle_maximize",
     "window_close",
@@ -55,6 +56,13 @@ pub const NAMES: &[&str] = &[
     "stop_voz_meters",
     "save_voz_preset",
     "delete_voz_preset",
+    "get_devices_overview",
+    "get_sound_settings",
+    "set_sound_settings",
+    "install_sound",
+    "remove_sound",
+    "save_sound_preset",
+    "delete_sound_preset",
 ];
 
 async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
@@ -302,17 +310,40 @@ enum SetupTask {
 
 /// Ejecuta el ayudante como administrador para el micrófono predeterminado y
 /// espera; después Mixer vuelve a mirar el micrófono.
-async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
+/// Dónde actúa el ayudante: el micrófono predeterminado (Mejorar voz) o una
+/// salida (Mejorar sonido).
+enum SetupTarget {
+    Mic,
+    Output(String),
+}
+
+async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: SetupTarget) -> Reply {
     use crate::audio::elevate::{self, Elevated};
     use crate::voz;
 
     let requester = engine.requester();
-    let mic = voz_mic(&engine).await?;
-    let args = match task {
-        SetupTask::Install => voz::install_args(&mic),
-        SetupTask::Remove => voz::remove_args(&mic),
-    }
-    .ok_or("Micrófono no válido.")?;
+    let (feature, device) = match target {
+        SetupTarget::Mic => ("Mejorar voz", "Este micrófono"),
+        SetupTarget::Output(_) => ("Mejorar sonido", "Esta salida"),
+    };
+    let args = match &target {
+        SetupTarget::Mic => {
+            let mic = voz_mic(&engine).await?;
+            match task {
+                SetupTask::Install => voz::install_args(&mic),
+                SetupTask::Remove => voz::remove_args(&mic),
+            }
+            .ok_or("Micrófono no válido.")?
+        }
+        SetupTarget::Output(id) => {
+            check_output(&engine, id).await?;
+            match task {
+                SetupTask::Install => crate::sound::install_args(id),
+                SetupTask::Remove => crate::sound::remove_args(id),
+            }
+            .ok_or("Salida no válida.")?
+        }
+    };
     // Leer y comprobar el ayudante (varios MB) fuera del hilo de comandos.
     // Queda bloqueado contra escritura hasta que termina.
     let outcome = tauri::async_runtime::spawn_blocking(move || {
@@ -322,7 +353,10 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
     .await
     .map_err(|_| "El instalador no respondió.".to_string())??;
     // Pase lo que pase, la tarjeta muestra el estado real.
-    let _ = tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
+    if matches!(target, SetupTarget::Mic) {
+        let _ =
+            tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
+    }
     let verb = match task {
         SetupTask::Install => "instalar",
         SetupTask::Remove => "quitar",
@@ -330,22 +364,20 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
     match outcome {
         Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
         Ok(Elevated::Cancelled) => Err("Cancelado: no se cambió nada.".into()),
-        Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(
-            "Este micrófono ya trae un efecto de audio del fabricante y Mejorar voz todavía no puede convivir con él. No se cambió nada."
-                .into(),
-        ),
-        Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => {
-            Err("Windows no cargó Mejorar voz en este micrófono. Quedó como estaba.".into())
-        }
+        Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(format!(
+            "{device} ya trae un efecto de audio de otro programa en el mismo sitio y {feature} todavía no puede convivir con él. No se cambió nada."
+        )),
+        Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => Err(format!(
+            "Windows no cargó {feature} en {}. Quedó como estaba.",
+            device.to_lowercase()
+        )),
         Ok(Elevated::Exited(code)) => {
-            crate::logs::warn(&format!(
-                "Mejorar voz: el ayudante ({verb}) terminó con {code}"
-            ));
-            Err(format!("No se pudo {verb} Mejorar voz. Quedó como estaba."))
+            crate::logs::warn(&format!("{feature}: el ayudante ({verb}) terminó con {code}"));
+            Err(format!("No se pudo {verb} {feature}. Quedó como estaba."))
         }
         Err(e) => {
-            crate::logs::warn(&format!("Mejorar voz: {e}"));
-            Err("No se pudo abrir el instalador de Mejorar voz.".into())
+            crate::logs::warn(&format!("{feature}: {e}"));
+            Err(format!("No se pudo abrir el instalador de {feature}."))
         }
     }
 }
@@ -354,19 +386,97 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask) -> Reply {
 /// ventana de permisos de Windows (lo único de Mixer que pide administrador).
 #[tauri::command]
 pub async fn install_voz(engine: State<'_, EngineHandle>) -> Reply {
-    run_setup(engine, SetupTask::Install).await
+    run_setup(engine, SetupTask::Install, SetupTarget::Mic).await
 }
 
 /// "Mejorar voz": quitarlo del micrófono predeterminado (lo deja como estaba).
 #[tauri::command]
 pub async fn remove_voz(engine: State<'_, EngineHandle>) -> Reply {
-    run_setup(engine, SetupTask::Remove).await
+    run_setup(engine, SetupTask::Remove, SetupTarget::Mic).await
+}
+
+/// `device_id` es una salida conectada (lo dice el motor, no la interfaz).
+async fn check_output(engine: &State<'_, EngineHandle>, device_id: &str) -> Result<(), String> {
+    let request = Request::CheckOutput {
+        device_id: device_id.to_owned(),
+    };
+    call(engine.clone(), request).await.map(|_| ())
+}
+
+/// Configuración > Dispositivos: las salidas con su "Mejorar sonido" y los
+/// micrófonos con su "Mejorar voz".
+#[tauri::command]
+pub async fn get_devices_overview(engine: State<'_, EngineHandle>) -> Reply {
+    call(engine, Request::DevicesOverview).await
+}
+
+/// "Mejorar sonido": todos los ajustes de una salida (panel).
+#[tauri::command]
+pub async fn get_sound_settings(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
+    check_output(&engine, &device_id).await?;
+    let settings = crate::sound::settings(&device_id)?;
+    Ok(serde_json::to_value(settings).unwrap_or(serde_json::Value::Null))
+}
+
+/// "Mejorar sonido": guarda los ajustes de una salida (Rust los valida y
+/// acota). El efecto los toma en vivo.
+#[tauri::command]
+pub async fn set_sound_settings(
+    engine: State<'_, EngineHandle>,
+    device_id: String,
+    settings: crate::sound::SoundSettingsView,
+) -> Reply {
+    check_output(&engine, &device_id).await?;
+    crate::sound::set_settings(&device_id, &settings).map_err(|e| {
+        crate::logs::warn(&format!("Mejorar sonido: {e}"));
+        "No se pudieron guardar los ajustes de Mejorar sonido.".to_string()
+    })?;
+    Ok(serde_json::Value::Null)
+}
+
+/// "Mejorar sonido": instalarlo en una salida (pide administrador).
+#[tauri::command]
+pub async fn install_sound(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
+    run_setup(engine, SetupTask::Install, SetupTarget::Output(device_id)).await
+}
+
+/// "Mejorar sonido": quitarlo de una salida (la deja como estaba).
+#[tauri::command]
+pub async fn remove_sound(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
+    run_setup(engine, SetupTask::Remove, SetupTarget::Output(device_id)).await
+}
+
+/// "Mejorar sonido": guarda las bandas como preajuste propio.
+#[tauri::command]
+pub async fn save_sound_preset(
+    engine: State<'_, EngineHandle>,
+    name: String,
+    bands: Vec<crate::voz::BandView>,
+) -> Reply {
+    call(engine, Request::SaveSoundPreset { name, bands }).await
+}
+
+/// "Mejorar sonido": borra un preajuste propio.
+#[tauri::command]
+pub async fn delete_sound_preset(engine: State<'_, EngineHandle>, name: String) -> Reply {
+    call(engine, Request::DeleteSoundPreset { name }).await
 }
 
 /// Versión instalada, para mostrarla en la configuración.
 #[tauri::command]
 pub fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// Las novedades de esta versión (del CHANGELOG incluido al compilar), para
+/// volver a verlas desde Configuración.
+#[tauri::command]
+pub fn release_notes() -> serde_json::Value {
+    let version = crate::state::CURRENT_VERSION;
+    serde_json::json!({
+        "version": version,
+        "notes": crate::changelog::notes_for(version).unwrap_or(""),
+    })
 }
 
 // --- Barra de título propia ------------------------------------------------------

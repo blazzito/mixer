@@ -224,6 +224,21 @@ pub enum Request {
         name: String,
         bands: Vec<crate::voz::BandView>,
     },
+    /// Preajustes propios de "Mejorar sonido".
+    SaveSoundPreset {
+        name: String,
+        bands: Vec<crate::voz::BandView>,
+    },
+    DeleteSoundPreset {
+        name: String,
+    },
+    /// Las salidas con su "Mejorar sonido" y los micrófonos con su "Mejorar
+    /// voz" (Configuración > Dispositivos).
+    DevicesOverview,
+    /// ¿Es `device_id` una salida conectada? (antes de tocar su efecto).
+    CheckOutput {
+        device_id: String,
+    },
     DeleteVozPreset {
         name: String,
     },
@@ -414,6 +429,8 @@ struct StateView<'a> {
     mic: MicView<'a>,
     /// Preajustes propios del ecualizador de "Mejorar voz".
     voz_presets: &'a [crate::voz::VozPreset],
+    /// Preajustes propios del ecualizador de "Mejorar sonido".
+    sound_presets: &'a [crate::voz::VozPreset],
     warnings: &'a [String],
 }
 
@@ -1066,6 +1083,48 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Request::ReorderChannels { ids } => self.config.reorder_channels(&ids)?,
             Request::SaveVozPreset { name, bands } => self.config.save_voz_preset(&name, &bands)?,
             Request::DeleteVozPreset { name } => self.config.delete_voz_preset(&name),
+            Request::SaveSoundPreset { name, bands } => {
+                self.config.save_sound_preset(&name, &bands)?;
+            }
+            Request::DeleteSoundPreset { name } => self.config.delete_sound_preset(&name),
+            Request::DevicesOverview => {
+                let outputs: Vec<Value> = self
+                    .outputs
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "id": d.id,
+                            "name": d.name,
+                            "kind": d.kind,
+                            "sound": crate::sound::view(&d.id),
+                        })
+                    })
+                    .collect();
+                let inputs: Vec<Value> = self
+                    .inputs
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "id": d.id,
+                            "name": d.name,
+                            "kind": d.kind,
+                            "voz": voz::view(&d.id).state,
+                        })
+                    })
+                    .collect();
+                return Ok(json!({ "outputs": outputs, "inputs": inputs }));
+            }
+            Request::CheckOutput { device_id } => {
+                let known = state::is_plausible_device_id(&device_id)
+                    && self
+                        .outputs
+                        .iter()
+                        .any(|d| d.id.eq_ignore_ascii_case(&device_id));
+                if !known {
+                    return Err(ConfigError::UnknownDevice(device_id));
+                }
+                return Ok(Value::Null);
+            }
             Request::SetLevelsEnabled { enabled } => {
                 // Al apagarlos, un último envío en cero: los medidores no se
                 // quedan con el nivel de antes ni animando con la ventana oculta.
@@ -2173,6 +2232,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             policy_available: self.policy.is_some(),
             mic: self.mic_view(),
             voz_presets: &self.config.voz_presets,
+            sound_presets: &self.config.sound_presets,
             warnings: &self.warnings,
         };
         serde_json::to_value(view).unwrap_or(Value::Null)

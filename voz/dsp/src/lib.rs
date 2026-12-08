@@ -17,12 +17,17 @@ pub mod eq;
 pub mod filter;
 pub mod ids;
 pub mod meter;
+pub mod mix;
+pub mod output;
 pub mod settings;
+pub mod sound;
 #[cfg(feature = "cadena")]
 pub mod voice;
 
 pub use meter::Meters;
+pub use output::Output;
 pub use settings::Settings;
+pub use sound::SoundSettings;
 #[cfg(feature = "cadena")]
 pub use voice::Voice;
 

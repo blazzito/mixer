@@ -1,5 +1,6 @@
-//! Ayudante de "Mejorar voz": instala o quita el efecto Mixer Voz en un
-//! micrófono. Es lo único de Mixer que pide administrador, y solo toca:
+//! Ayudante de "Mejorar voz" y "Mejorar sonido": instala o quita el efecto
+//! Mixer Voz en un micrófono y Mixer Sonido en una salida (ver `salida.rs`).
+//! Es lo único de Mixer que pide administrador, y en los micrófonos solo toca:
 //!
 //! - `%ProgramFiles%\Mixer\Voz\` (la DLL; carpeta solo de administradores,
 //!   para que ningún otro programa pueda reemplazarla);
@@ -26,10 +27,15 @@
 //! mixer-voz-setup quitar <micrófono>
 //! mixer-voz-setup quitar-todo
 //! mixer-voz-setup ajuste <micrófono> <nombre> <valor>
+//! mixer-voz-setup salidas
+//! mixer-voz-setup instalar-salida <salida>
+//! mixer-voz-setup probar-salida <salida>
+//! mixer-voz-setup quitar-salida <salida>
 //! ```
 
 #![deny(unsafe_code)]
 
+mod salida;
 mod sys;
 
 use std::path::{Path, PathBuf};
@@ -85,16 +91,23 @@ const NOT_LOADED: &str = "Windows no cargó Mixer Voz en este micrófono; quedó
 const VENDOR_EFFECT: &str =
     "este micrófono ya tiene un efecto del fabricante y Mixer Voz aún no puede convivir con él; no se cambió nada.";
 
+/// Lo mismo en una salida.
+const NOT_LOADED_OUTPUT: &str = "Windows no cargó Mixer Sonido en esta salida; quedó como estaba.";
+
+/// La salida ya tiene otro efecto en el hueco del nuestro. Código 3.
+const VENDOR_EFFECT_OUTPUT: &str =
+    "esta salida ya tiene otro efecto en el sitio de Mixer Sonido y aún no puede convivir con él; no se cambió nada.";
+
 fn main() -> ExitCode {
     sys::harden_dll_search();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e == NOT_LOADED => {
+        Err(e) if e == NOT_LOADED || e == NOT_LOADED_OUTPUT => {
             eprintln!("✘ {e}");
             ExitCode::from(2)
         }
-        Err(e) if e == VENDOR_EFFECT => {
+        Err(e) if e == VENDOR_EFFECT || e == VENDOR_EFFECT_OUTPUT => {
             eprintln!("✘ {e}");
             ExitCode::from(3)
         }
@@ -111,8 +124,15 @@ fn run(args: &[String]) -> Res<()> {
         ["lista"] => list(),
         ["instalar", mic] => install(&endpoint_guid(mic)?),
         ["probar", mic] => probe_command(&endpoint_guid(mic)?),
-        ["quitar", mic] => remove(&[endpoint_guid(mic)?]),
-        ["quitar-todo"] => remove(&installed()?),
+        ["quitar", mic] => remove_both(&[endpoint_guid(mic)?], &[]),
+        ["quitar-todo"] => remove_both(&installed()?, &salida::installed()?),
+        ["salidas"] => salida::list(),
+        ["instalar-salida", out] => salida::install(&salida::output_guid(out)?),
+        ["probar-salida", out] => salida::probe_command(&salida::output_guid(out)?),
+        ["quitar-salida", out] => remove_both(&[], &[salida::output_guid(out)?]),
+        ["ajuste-salida", out, name, value] => {
+            salida::set_value(&salida::output_guid(out)?, name, value)
+        }
         ["ajuste", mic, name, value] => set_value(&endpoint_guid(mic)?, name, value),
         _ => Err(USAGE.into()),
     }
@@ -125,9 +145,16 @@ const USAGE: &str = "uso:
   mixer-voz-setup quitar <micrófono>
   mixer-voz-setup quitar-todo
   mixer-voz-setup ajuste <micrófono> <nombre> <valor>
-<micrófono> es el id que muestra `lista`.
+  mixer-voz-setup salidas
+  mixer-voz-setup instalar-salida <salida>
+  mixer-voz-setup probar-salida <salida>
+  mixer-voz-setup quitar-salida <salida>
+  mixer-voz-setup ajuste-salida <salida> <nombre> <valor>
+<micrófono> es el id que muestra `lista`; <salida>, el que muestra `salidas`.
 <nombre>: Activo, Graves, CorteHz, Ruido (0-100), Puerta, PuertaDb (dB bajo cero),
-  Ecualizador, Eq1Db… (décimas de dB), DeEsser, Nivelar, Ganancia, Orden…";
+  Ecualizador, Eq1Db… (décimas de dB), DeEsser, Nivelar, Ganancia, Orden…
+<nombre> de salida: Activo, Ecualizador, Eq1Db…, Nivelar, NivelarCantidad,
+  Potenciar, PotenciarPct (100-300), Proteccion, ProteccionDb (dB bajo el máximo)";
 
 /// Acepta `{0.0.1.00000000}.{guid}` o `{guid}`; devuelve `{guid}` en
 /// minúsculas (el nombre de la clave del micrófono).
@@ -182,16 +209,19 @@ fn backup_root() -> String {
     format!(r"{}\Respaldo", ids::SETTINGS_KEY)
 }
 
-fn clsid_key() -> String {
-    format!(r"SOFTWARE\Classes\CLSID\{}", ids::APO_CLSID)
+fn clsid_key(clsid: &str) -> String {
+    format!(r"SOFTWARE\Classes\CLSID\{clsid}")
 }
 
-fn apo_key() -> String {
-    format!(
-        r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{}",
-        ids::APO_CLSID
-    )
+fn apo_key(clsid: &str) -> String {
+    format!(r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{clsid}")
 }
+
+/// Los dos efectos de la DLL: (CLSID, nombre).
+const EFFECTS: [(&str, &str); 2] = [
+    (ids::APO_CLSID, "Mixer Voz"),
+    (ids::SOUND_CLSID, "Mixer Sonido"),
+];
 
 fn is_ours(fx: &Key, slot: &str) -> bool {
     fx.get_string(slot)
@@ -300,10 +330,13 @@ fn install(guid: &str) -> Res<()> {
         };
         written.map_err(write)?;
         println!("Probando la {label}…");
+        // Desde antes de reiniciar: si una app ya usa el micrófono, Windows
+        // carga el efecto en cuanto vuelve el audio.
+        let since = ids::now_secs();
         sys::restart_audio()?;
         // Un error al abrir el micro también es "no funcionó": nunca se
         // deja el micrófono a medias.
-        loaded = probe(guid).unwrap_or_else(|e| {
+        loaded = probe(guid, since).unwrap_or_else(|e| {
             println!("  Error al comprobar: {e}");
             false
         });
@@ -313,7 +346,7 @@ fn install(guid: &str) -> Res<()> {
         }
     }
     if !loaded {
-        remove(&[guid.to_string()])?;
+        remove_both(&[guid.to_string()], &[])?;
         return Err(NOT_LOADED.into());
     }
     remove_old_dlls(Some(&dll));
@@ -338,12 +371,11 @@ fn unblock(fx: &Key, props: &Key) -> windows_registry::Result<()> {
 
 /// Abre el micrófono un momento y mira si el efecto se preparó en él: lo
 /// anota en sus ajustes al hacerlo ([`ids::LOADED_VALUE`]).
-fn probe(guid: &str) -> Res<bool> {
+fn probe(guid: &str, since: u64) -> Res<bool> {
     println!("Comprobando: abro el micrófono un momento (sin escuchar nada)…");
     let id = format!("{ENDPOINT_PREFIX}{guid}");
-    let since = ids::now_secs();
     let key = ids::mic_key(guid).ok_or("micrófono inválido")?;
-    sys::with_mic_open(&id, Duration::from_secs(6), || {
+    sys::with_endpoint_open(&id, Duration::from_secs(6), || {
         LOCAL_MACHINE
             .open(&key)
             .and_then(|k| k.get_u64(ids::LOADED_VALUE))
@@ -352,7 +384,7 @@ fn probe(guid: &str) -> Res<bool> {
 }
 
 fn probe_command(guid: &str) -> Res<()> {
-    if probe(guid)? {
+    if probe(guid, ids::now_secs())? {
         println!("✔ Mixer Voz está funcionando en ese micrófono.");
     } else {
         println!("✘ Mixer Voz no está cargado en ese micrófono.");
@@ -417,15 +449,24 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("no se pudo registrar el efecto: {e}")
 }
 
+/// Registra los dos efectos con la DLL `dll`: los dos viven en ella, y al
+/// instalar una DLL nueva las viejas se borran, así que ninguno puede
+/// quedarse apuntando a una que ya no existe.
 fn register(dll: &Path) -> Res<()> {
-    let clsid = LOCAL_MACHINE.create(clsid_key()).map_err(err)?;
-    clsid.set_string("", "Mixer Voz").map_err(err)?;
+    EFFECTS
+        .iter()
+        .try_for_each(|(clsid, name)| register_one(dll, clsid, name))
+}
+
+fn register_one(dll: &Path, id: &str, name: &str) -> Res<()> {
+    let clsid = LOCAL_MACHINE.create(clsid_key(id)).map_err(err)?;
+    clsid.set_string("", name).map_err(err)?;
     let server = clsid.create("InprocServer32").map_err(err)?;
     server.set_string("", dll.to_string_lossy()).map_err(err)?;
     server.set_string("ThreadingModel", "Both").map_err(err)?;
 
-    let apo = LOCAL_MACHINE.create(apo_key()).map_err(err)?;
-    apo.set_string("FriendlyName", "Mixer Voz").map_err(err)?;
+    let apo = LOCAL_MACHINE.create(apo_key(id)).map_err(err)?;
+    apo.set_string("FriendlyName", name).map_err(err)?;
     apo.set_string("Copyright", "Mixer (MIT)").map_err(err)?;
     for (name, value) in [
         ("MajorVersion", 1),
@@ -455,15 +496,23 @@ fn installed() -> Res<Vec<String>> {
     }
 }
 
-fn remove(guids: &[String]) -> Res<()> {
-    if guids.is_empty() {
-        println!("Mixer Voz no está instalado en ningún micrófono.");
+/// Quita Mixer Voz de los micrófonos `mics` y Mixer Sonido de las salidas
+/// `outputs`, y lo que ya no use nadie (registro, DLL, ajustes).
+fn remove_both(mics: &[String], outputs: &[String]) -> Res<()> {
+    if mics.is_empty() && outputs.is_empty() {
+        println!("Mixer Voz y Mixer Sonido no están instalados en ningún dispositivo.");
         return Ok(());
     }
-    // Se sigue aunque un micrófono falle, para no dejar a medias los demás
-    // ni la DLL y el registro del efecto.
+    // Se sigue aunque uno falle, para no dejar a medias los demás ni la DLL
+    // y el registro de los efectos.
     let mut failed = Vec::new();
-    for guid in guids {
+    for guid in outputs {
+        if let Err(e) = salida::restore(guid) {
+            println!("  {guid}: {e}");
+            failed.push(e);
+        }
+    }
+    for guid in mics {
         let gone = LOCAL_MACHINE.open(endpoint_path(guid)).is_err();
         match restore(guid) {
             Ok(()) => {}
@@ -482,22 +531,31 @@ fn remove(guids: &[String]) -> Res<()> {
             let _ = LOCAL_MACHINE.remove_tree(key);
         }
     }
-    let last = installed()?.is_empty();
+    let no_mics = installed()?.is_empty();
+    let no_outputs = salida::installed()?.is_empty();
+    let last = no_mics && no_outputs;
     if last {
-        // Ningún micrófono lo usa: fuera el registro del efecto.
-        let _ = LOCAL_MACHINE.remove_tree(clsid_key());
-        let _ = LOCAL_MACHINE.remove_tree(apo_key());
+        // Nadie los usa: fuera el registro de los dos efectos.
+        for (clsid, _) in EFFECTS {
+            let _ = LOCAL_MACHINE.remove_tree(clsid_key(clsid));
+            let _ = LOCAL_MACHINE.remove_tree(apo_key(clsid));
+        }
     }
     sys::restart_audio()?;
+    if no_mics {
+        let _ = LOCAL_MACHINE.remove_tree(ids::SETTINGS_KEY);
+    }
+    if no_outputs {
+        let _ = LOCAL_MACHINE.remove_tree(ids::SOUND_KEY);
+    }
     if last {
         remove_old_dlls(None);
-        let _ = LOCAL_MACHINE.remove_tree(ids::SETTINGS_KEY);
         let _ = LOCAL_MACHINE.remove_tree(r"SOFTWARE\Mixer");
     }
     if let Some(e) = failed.into_iter().next() {
         return Err(e);
     }
-    println!("Listo: el micrófono quedó como estaba.");
+    println!("Listo: quedó como estaba.");
     Ok(())
 }
 

@@ -90,6 +90,10 @@ pub struct Config {
     /// Preajustes propios del ecualizador de "Mejorar voz".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voz_presets: Vec<VozPreset>,
+    /// Los del ecualizador de "Mejorar sonido" (otra lista: una curva para
+    /// la voz no sirve para unos auriculares).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sound_presets: Vec<VozPreset>,
     /// Salidas que Mixer ya vio: si se desconectan se siguen mostrando
     /// (en amarillo) hasta que vuelvan o se olviden.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -337,6 +341,7 @@ impl Default for Config {
             settings: Settings::default(),
             window: None,
             voz_presets: Vec::new(),
+            sound_presets: Vec::new(),
             known_outputs: Vec::new(),
             known_inputs: Vec::new(),
             manual_unassigned: BTreeSet::new(),
@@ -518,6 +523,24 @@ fn check_channel_id(id: &str) -> bool {
 }
 
 /// Formato de id de endpoint de Windows: `{0.0.0.00000000}.{guid}`.
+/// Guarda un preajuste propio en `list`; con el nombre de uno que ya existe
+/// (sin mirar mayúsculas), lo reemplaza.
+fn save_preset(list: &mut Vec<VozPreset>, name: &str, bands: &[BandView]) -> Result<(), ConfigError> {
+    let name = check_preset_name(name)?;
+    let bands = crate::voz::clean_bands(bands).ok_or(ConfigError::InvalidBands)?;
+    let key = name.to_lowercase();
+    if let Some(p) = list.iter_mut().find(|p| p.name.to_lowercase() == key) {
+        p.name = name;
+        p.bands = bands;
+        return Ok(());
+    }
+    if list.len() >= MAX_PRESETS {
+        return Err(ConfigError::TooManyPresets);
+    }
+    list.push(VozPreset { name, bands });
+    Ok(())
+}
+
 /// Nombre de dispositivo que se puede guardar: no vacío, acotado y sin
 /// caracteres de control.
 fn is_valid_device_name(name: &str) -> bool {
@@ -805,24 +828,21 @@ impl Config {
     /// Guarda un preajuste propio del ecualizador; con el nombre de uno que
     /// ya existe (sin mirar mayúsculas), lo reemplaza.
     pub fn save_voz_preset(&mut self, name: &str, bands: &[BandView]) -> Result<(), ConfigError> {
-        let name = check_preset_name(name)?;
-        let bands = crate::voz::clean_bands(bands).ok_or(ConfigError::InvalidBands)?;
-        let key = name.to_lowercase();
-        if let Some(p) = self.voz_presets.iter_mut().find(|p| p.name.to_lowercase() == key) {
-            p.name = name;
-            p.bands = bands;
-            return Ok(());
-        }
-        if self.voz_presets.len() >= MAX_PRESETS {
-            return Err(ConfigError::TooManyPresets);
-        }
-        self.voz_presets.push(VozPreset { name, bands });
-        Ok(())
+        save_preset(&mut self.voz_presets, name, bands)
     }
 
     /// Borra un preajuste propio (si no existe, no pasa nada).
     pub fn delete_voz_preset(&mut self, name: &str) {
         self.voz_presets.retain(|p| p.name != name);
+    }
+
+    /// Lo mismo para el ecualizador de "Mejorar sonido".
+    pub fn save_sound_preset(&mut self, name: &str, bands: &[BandView]) -> Result<(), ConfigError> {
+        save_preset(&mut self.sound_presets, name, bands)
+    }
+
+    pub fn delete_sound_preset(&mut self, name: &str) {
+        self.sound_presets.retain(|p| p.name != name);
     }
 
     /// Una tecla de volumen sobre el canal del dial, como hace Windows con su
@@ -953,14 +973,16 @@ impl Config {
                 return Err(invalid("id de dispositivo no válido"));
             }
         }
-        if self.voz_presets.len() > MAX_PRESETS {
-            return Err(invalid("demasiados preajustes de voz"));
-        }
-        for p in &self.voz_presets {
-            if check_preset_name(&p.name)? != p.name
-                || crate::voz::clean_bands(&p.bands).as_ref() != Some(&p.bands)
-            {
-                return Err(invalid("preajuste de voz no válido"));
+        for presets in [&self.voz_presets, &self.sound_presets] {
+            if presets.len() > MAX_PRESETS {
+                return Err(invalid("demasiados preajustes del ecualizador"));
+            }
+            for p in presets {
+                if check_preset_name(&p.name)? != p.name
+                    || crate::voz::clean_bands(&p.bands).as_ref() != Some(&p.bands)
+                {
+                    return Err(invalid("preajuste del ecualizador no válido"));
+                }
             }
         }
         let mut kinds_seen = BTreeSet::new();

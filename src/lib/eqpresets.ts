@@ -1,4 +1,5 @@
-// Preajustes del ecualizador de "Mejorar voz". Cada uno cambia solo algunas
+// Preajustes del ecualizador de "Mejorar voz" (PRESETS) y de "Mejorar
+// sonido" (SOUND_PRESETS). Cada uno cambia solo algunas
 // de las 8 bandas del ecualizador plano (las demás quedan planas).
 // Valores en dB y Q "normales"; se pasan a décimas y centésimas al aplicarlos.
 import type { BandShape, VozBand } from "./api";
@@ -119,6 +120,50 @@ export const PRESETS: EqPreset[] = [
   ]),
 ];
 
+/** Para una salida (auriculares, altavoces): lo que suena, no la voz. */
+export const SOUND_PRESETS: EqPreset[] = [
+  preset("Plano", "Sin cambios", []),
+  preset("Más graves", "Un refuerzo de graves que se nota sin retumbar", [
+    [0, "lowShelf", 100, 5, 0.71],
+  ]),
+  preset("Graves potentes", "Mucho cuerpo para música electrónica o acción", [
+    [0, "lowShelf", 80, 8, 0.71],
+    [1, "peak", 220, -1, 1],
+  ]),
+  preset("Voces claras", "Diálogos y voces al frente: se entienden mejor", [
+    [1, "peak", 250, -2, 1],
+    [4, "peak", 1600, 1.5, 1],
+    [5, "peak", 3000, 3, 1],
+  ]),
+  preset("Pasos en juegos", "Menos explosiones y más detalle para oír pasos", [
+    [0, "lowShelf", 100, -3, 0.71],
+    [5, "peak", 3200, 4, 1.2],
+    [6, "peak", 6000, 3, 1.5],
+  ]),
+  preset("Música", "Graves y agudos realzados, medios un poco atrás", [
+    [0, "lowShelf", 100, 4, 0.71],
+    [3, "peak", 800, -1.5, 0.8],
+    [7, "highShelf", 10000, 3, 0.71],
+  ]),
+  preset("Películas", "Más impacto en los graves y diálogos claros", [
+    [0, "lowShelf", 90, 3, 0.71],
+    [4, "peak", 2000, 2, 1],
+    [7, "highShelf", 10000, 1, 0.71],
+  ]),
+  preset("Noche", "Sin graves que retumben ni agudos chillones", [
+    [0, "lowShelf", 100, -4, 0.71],
+    [7, "highShelf", 8000, -2, 0.71],
+  ]),
+  preset("Agudos suaves", "Para auriculares que suenan chillones", [
+    [6, "peak", 6400, -2, 1.5],
+    [7, "highShelf", 10000, -4, 0.71],
+  ]),
+  preset("Más brillo", "Más agudos y detalle para un sonido apagado", [
+    [5, "peak", 3200, 1.5, 1],
+    [7, "highShelf", 10000, 4, 0.71],
+  ]),
+];
+
 export function sameBands(a: VozBand[], b: VozBand[]): boolean {
   return (
     a.length === b.length &&
@@ -131,8 +176,12 @@ export function sameBands(a: VozBand[], b: VozBand[]): boolean {
 
 /** Nombre del preajuste que coincide con `bands` (de los de Mixer o de
  * los propios, que llevan ★), o null si es una curva sin guardar. */
-export function presetName(bands: VozBand[], own: { name: string; bands: VozBand[] }[] = []): string | null {
-  const builtIn = PRESETS.find((p) => sameBands(p.bands, bands));
+export function presetName(
+  bands: VozBand[],
+  own: { name: string; bands: VozBand[] }[] = [],
+  builtInList: EqPreset[] = PRESETS,
+): string | null {
+  const builtIn = builtInList.find((p) => sameBands(p.bands, bands));
   if (builtIn) return builtIn.name;
   const mine = own.find((p) => sameBands(p.bands, bands));
   return mine ? `★ ${mine.name}` : null;

@@ -17,10 +17,9 @@ use crate::denoise::{self, Denoise};
 use crate::dynamics::{Compressor, DeEsser, Gain, Gate, Limiter, peak};
 use crate::eq::Eq;
 use crate::meter::{Meters, Probe, Stat};
+use crate::mix::{MAX_CHANNELS, Mix, blend, fade_coef};
 use crate::settings::{Block, Settings};
 
-/// Tiempo de las mezclas al cambiar un ajuste.
-const FADE_S: f32 = 0.02;
 
 /// Retraso fijo de `len` cuadros, para audio intercalado.
 struct Delay {
@@ -57,38 +56,6 @@ impl Delay {
         }
     }
 }
-
-/// Proporción que se mueve hacia su objetivo con un polo.
-#[derive(Debug, Clone, Copy)]
-struct Mix {
-    value: f32,
-    target: f32,
-}
-
-impl Mix {
-    fn new(target: f32) -> Self {
-        Self {
-            value: target,
-            target,
-        }
-    }
-
-    fn step(&mut self, coef: f32) -> f32 {
-        self.value += (self.target - self.value) * coef;
-        if (self.value - self.target).abs() < 1e-4 {
-            self.value = self.target;
-        }
-        self.value
-    }
-
-    /// Quieta en cero: el bloque no hace nada y puede saltarse.
-    fn idle(&self) -> bool {
-        self.value == 0.0 && self.target == 0.0
-    }
-}
-
-/// Máximo de canales que maneja la cadena (los cuadros se copian a la pila).
-pub const MAX_CHANNELS: usize = 32;
 
 pub struct Voice {
     channels: usize,
@@ -139,7 +106,7 @@ impl Voice {
             channels,
             rate,
             settings,
-            fade: 1.0 - (-1.0 / (FADE_S * rate)).exp(),
+            fade: fade_coef(rate),
             high_pass,
             denoise,
             gate: Gate::new(rate, -(settings.gate_db as f32)),
@@ -363,24 +330,6 @@ impl Voice {
             self.probe.frame_done();
         }
         self.probe.set_gain(self.gain.current_db());
-    }
-}
-
-/// Pasa `frame` por `process` mezclado con lo que entró según `mix`: así un
-/// bloque se enciende y se apaga sin clics. Quieto en cero, se salta.
-fn blend(mix: &mut Mix, fade: f32, frame: &mut [f32], process: impl FnOnce(&mut [f32])) {
-    if mix.idle() {
-        return;
-    }
-    let amount = mix.step(fade);
-    let mut before = [0.0f32; MAX_CHANNELS];
-    let before = &mut before[..frame.len()];
-    before.copy_from_slice(frame);
-    process(frame);
-    if amount < 1.0 {
-        for (y, x) in frame.iter_mut().zip(before.iter()) {
-            *y = *x + (*y - *x) * amount;
-        }
     }
 }
 

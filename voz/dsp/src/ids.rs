@@ -5,6 +5,19 @@
 /// registro del micrófono.
 pub const APO_CLSID: &str = "{52B6A394-98D5-4283-8D42-3D8747995951}";
 
+/// CLSID del efecto "Mixer Sonido" (Mejorar sonido), en la misma DLL. No
+/// cambia nunca: Windows lo guarda en el registro de cada salida.
+pub const SOUND_CLSID: &str = "{ED5E30A7-C85C-4051-AC13-F7DC0666CC49}";
+/// Clave de Mejorar sonido en HKLM (la crea el ayudante).
+pub const SOUND_KEY: &str = r"SOFTWARE\Mixer\Sonido";
+/// Ajustes de cada salida: `Salidas\{guid}` (como `Micros` en la voz).
+pub const OUTPUTS_KEY: &str = r"SOFTWARE\Mixer\Sonido\Salidas";
+
+/// Clave de los ajustes de una salida, en HKLM.
+pub fn output_key(id: &str) -> Option<String> {
+    Some(format!(r"{OUTPUTS_KEY}\{}", mic_guid(id)?))
+}
+
 /// IID de IAudioProcessingObject, que Windows exige en el registro del efecto.
 pub const APO_INTERFACE: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
 
@@ -38,6 +51,12 @@ pub const GAIN_AUTO_VALUE: &str = "GananciaAuto";
 pub const GAIN_DB_VALUE: &str = "GananciaDb";
 /// Nivel objetivo de la automática, en dB bajo cero.
 pub const GAIN_TARGET_VALUE: &str = "GananciaObjetivo";
+/// Mejorar sonido: "Subir volumen" (potenciador) y su porcentaje.
+pub const BOOST_VALUE: &str = "Potenciar";
+pub const BOOST_PCT_VALUE: &str = "PotenciarPct";
+/// Mejorar sonido: "Protección de oídos" y su tope en dB bajo el máximo.
+pub const PROTECT_VALUE: &str = "Proteccion";
+pub const PROTECT_DB_VALUE: &str = "ProteccionDb";
 /// Orden de la puerta, el ecualizador, el de-esser y el compresor: un
 /// dígito por bloque (1234 = ese orden).
 pub const ORDER_VALUE: &str = "Orden";
@@ -92,6 +111,11 @@ pub const WATCHING_SECS: u64 = 5;
 /// crea el efecto, en el espacio global porque corre en otra sesión).
 pub fn share_name(id: &str) -> Option<String> {
     Some(format!(r"Global\MixerVoz-{}", mic_guid(id)?))
+}
+
+/// Lo mismo para los medidores de una salida (Mejorar sonido).
+pub fn sound_share_name(id: &str) -> Option<String> {
+    Some(format!(r"Global\MixerSonido-{}", mic_guid(id)?))
 }
 
 /// Clave de los ajustes de un micrófono, en HKLM.

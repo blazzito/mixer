@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-sound-preset"
+description = "Enables the save_sound_preset command without any pre-configured scope."
+commands.allow = ["save_sound_preset"]
+
+[[permission]]
+identifier = "deny-save-sound-preset"
+description = "Denies the save_sound_preset command without any pre-configured scope."
+commands.deny = ["save_sound_preset"]

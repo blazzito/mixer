@@ -23,6 +23,7 @@
     "allow-check-updates",
     "allow-dismiss-update-notes",
     "allow-app-version",
+    "allow-release-notes",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
     "allow-window-close",
@@ -45,6 +46,13 @@
     "allow-get-voz-meters",
     "allow-stop-voz-meters",
     "allow-save-voz-preset",
-    "allow-delete-voz-preset"
+    "allow-delete-voz-preset",
+    "allow-get-devices-overview",
+    "allow-get-sound-settings",
+    "allow-set-sound-settings",
+    "allow-install-sound",
+    "allow-remove-sound",
+    "allow-save-sound-preset",
+    "allow-delete-sound-preset"
   ]
 }

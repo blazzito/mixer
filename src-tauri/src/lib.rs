@@ -18,6 +18,7 @@ pub mod engine;
 pub mod logs;
 pub mod mini;
 pub mod osd;
+pub mod sound;
 pub mod state;
 pub mod tray;
 pub mod updater;
@@ -113,6 +114,7 @@ pub fn run() -> Result<(), String> {
             commands::check_updates,
             commands::dismiss_update_notes,
             commands::app_version,
+            commands::release_notes,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,
@@ -140,6 +142,13 @@ pub fn run() -> Result<(), String> {
             commands::stop_voz_meters,
             commands::save_voz_preset,
             commands::delete_voz_preset,
+            commands::get_devices_overview,
+            commands::get_sound_settings,
+            commands::set_sound_settings,
+            commands::install_sound,
+            commands::remove_sound,
+            commands::save_sound_preset,
+            commands::delete_sound_preset,
         ])
         .setup(move |app| {
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;

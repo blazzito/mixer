@@ -164,9 +164,10 @@ pub fn restart_audio() -> Result<(), String> {
     Ok(())
 }
 
-/// Abre el micrófono (sin leer el audio) mientras `check` no diga que ya
-/// está, hasta `timeout`. Devuelve lo último que dijo `check`.
-pub fn with_mic_open(
+/// Abre el dispositivo (un micrófono sin leer el audio, o una salida sin
+/// mandarle nada: suena silencio) mientras `check` no diga que ya está,
+/// hasta `timeout`. Devuelve lo último que dijo `check`.
+pub fn with_endpoint_open(
     endpoint_id: &str,
     timeout: Duration,
     mut check: impl FnMut() -> bool,
@@ -183,10 +184,10 @@ pub fn with_mic_open(
                     .map_err(|e| format!("no se pudo abrir el audio: {e}"))?;
             let device = enumerator
                 .GetDevice(&HSTRING::from(endpoint_id))
-                .map_err(|e| format!("no se encontró el micrófono: {e}"))?;
+                .map_err(|e| format!("no se encontró el dispositivo: {e}"))?;
             let client: IAudioClient = device
                 .Activate(CLSCTX_ALL, None)
-                .map_err(|e| format!("no se pudo abrir el micrófono: {e}"))?;
+                .map_err(|e| format!("no se pudo abrir el dispositivo: {e}"))?;
             let format = client
                 .GetMixFormat()
                 .map_err(|e| format!("no se pudo leer el formato: {e}"))?;
@@ -194,10 +195,10 @@ pub fn with_mic_open(
             let initialized =
                 client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None);
             CoTaskMemFree(Some(format as *const _));
-            initialized.map_err(|e| format!("no se pudo abrir el micrófono: {e}"))?;
+            initialized.map_err(|e| format!("no se pudo abrir el dispositivo: {e}"))?;
             client
                 .Start()
-                .map_err(|e| format!("no se pudo abrir el micrófono: {e}"))?;
+                .map_err(|e| format!("no se pudo abrir el dispositivo: {e}"))?;
             let start = Instant::now();
             let mut ok = check();
             while !ok && start.elapsed() < timeout {

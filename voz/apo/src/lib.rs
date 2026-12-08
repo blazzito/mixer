@@ -1,7 +1,8 @@
-//! Mixer Voz: el efecto de audio (APO) de "Mejorar voz".
+//! Mixer Voz y Mixer Sonido: los efectos de audio (APO) de "Mejorar voz"
+//! (en un micrófono) y "Mejorar sonido" (en una salida).
 //!
 //! Windows carga esta DLL dentro de su motor de audio (`audiodg.exe`) y le
-//! pasa el audio del micrófono cada ~10 ms. Aquí solo está la capa COM: el
+//! pasa el audio cada ~10 ms. Aquí solo está la capa COM: el
 //! procesamiento vive en `voz-dsp`, en Rust seguro, y los ajustes en vivo en
 //! `live.rs`.
 //!
@@ -27,7 +28,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use live::Live;
-use voz_dsp::Voice;
+use voz_dsp::{Output, Settings, SoundSettings, Voice};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, HANDLE,
     S_FALSE,
@@ -48,6 +49,43 @@ use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, imple
 
 /// Debe coincidir con [`ids::APO_CLSID`] (lo comprueba una prueba).
 const CLSID_MIXER_VOZ: GUID = GUID::from_u128(0x52b6a394_98d5_4283_8d42_3d8747995951);
+/// Debe coincidir con [`ids::SOUND_CLSID`] (lo comprueba una prueba).
+const CLSID_MIXER_SONIDO: GUID = GUID::from_u128(0xed5e30a7_c85c_4051_ac13_f7dc0666cc49);
+
+/// Cuál de los dos efectos de la DLL es.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Mejorar voz, en un micrófono.
+    Voice,
+    /// Mejorar sonido, en una salida.
+    Sound,
+}
+
+impl Kind {
+    fn from_clsid(clsid: &GUID) -> Option<Self> {
+        if *clsid == CLSID_MIXER_VOZ {
+            Some(Self::Voice)
+        } else if *clsid == CLSID_MIXER_SONIDO {
+            Some(Self::Sound)
+        } else {
+            None
+        }
+    }
+
+    fn clsid(self) -> GUID {
+        match self {
+            Self::Voice => CLSID_MIXER_VOZ,
+            Self::Sound => CLSID_MIXER_SONIDO,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Voice => "Mixer Voz",
+            Self::Sound => "Mixer Sonido",
+        }
+    }
+}
 
 /// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: muestras en coma flotante.
 const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
@@ -201,10 +239,10 @@ pub unsafe extern "system" fn DllGetClassObject(
         let clsid = unsafe { *rclsid };
         // SAFETY: `ppv` no es nulo y COM lo da para escribir la respuesta.
         unsafe { *ppv = std::ptr::null_mut() };
-        if clsid != CLSID_MIXER_VOZ {
+        let Some(kind) = Kind::from_clsid(&clsid) else {
             return CLASS_E_CLASSNOTAVAILABLE;
-        }
-        let factory: IClassFactory = Factory.into();
+        };
+        let factory: IClassFactory = Factory(kind).into();
         // SAFETY: `riid` y `ppv` no son nulos; `query` deja en `ppv` la
         // interfaz pedida (con su referencia) o nulo.
         unsafe { factory.query(riid, ppv) }
@@ -218,7 +256,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory(Kind);
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(
@@ -235,7 +273,7 @@ impl IClassFactory_Impl for Factory_Impl {
             unsafe { *ppv = std::ptr::null_mut() };
             // SAFETY: `riid` no es nulo (comprobado arriba).
             let iid = unsafe { *riid };
-            let apo: IAudioProcessingObject = VozApo::default().into();
+            let apo: IAudioProcessingObject = VozApo::new(self.0).into();
             let Some(outer) = outer.as_ref() else {
                 // SAFETY: `riid` y `ppv` no son nulos.
                 return unsafe { apo.query(riid, ppv) }.ok();
@@ -261,8 +299,9 @@ impl IClassFactory_Impl for Factory_Impl {
 
 #[derive(Default)]
 struct State {
-    /// Ajustes en vivo, desde `Initialize`.
-    live: Option<Arc<Live>>,
+    /// Ajustes en vivo, desde `Initialize` (uno de los dos, según el efecto).
+    voice: Option<Arc<Live<Settings>>>,
+    sound: Option<Arc<Live<SoundSettings>>>,
     locked: Option<Locked>,
 }
 
@@ -271,10 +310,64 @@ struct Locked {
     channels: usize,
     max_frames: usize,
     rate: f32,
-    voice: Voice,
-    live: Arc<Live>,
-    /// Versión de los ajustes que ya tiene `voice`.
-    seen: u64,
+    chain: Chain,
+}
+
+/// El procesamiento de cada efecto.
+enum Chain {
+    Voice {
+        voice: Box<Voice>,
+        live: Arc<Live<Settings>>,
+        /// Versión de los ajustes que ya tiene `voice`.
+        seen: u64,
+    },
+    Sound {
+        output: Box<Output>,
+        live: Arc<Live<SoundSettings>>,
+        seen: u64,
+    },
+}
+
+impl Chain {
+    fn reset(&mut self) {
+        match self {
+            Self::Voice { voice, .. } => voice.reset(),
+            Self::Sound { output, .. } => output.reset(),
+        }
+    }
+
+    /// Retraso en muestras (el de la supresión de ruido en la voz).
+    fn latency(&self) -> usize {
+        match self {
+            Self::Voice { voice, .. } => voice.latency(),
+            Self::Sound { .. } => 0,
+        }
+    }
+
+    /// En tiempo real: aplica ajustes nuevos y procesa `buffer`.
+    fn process(&mut self, buffer: &mut [f32]) {
+        match self {
+            Self::Voice { voice, live, seen } => {
+                if let Some(settings) = live.changed(seen) {
+                    voice.apply(&settings);
+                }
+                let watching = live.watching();
+                if watching != voice.is_metering() {
+                    voice.set_metering(watching);
+                }
+                voice.process(buffer);
+                if let Some(meters) = voice.meters() {
+                    live.publish(&meters);
+                }
+            }
+            Self::Sound { output, live, seen } => {
+                if let Some(settings) = live.changed(seen) {
+                    output.apply(&settings);
+                }
+                output.process(buffer);
+            }
+        }
+    }
 }
 
 #[implement(
@@ -283,12 +376,19 @@ struct Locked {
     IAudioProcessingObjectConfiguration,
     IAudioSystemEffects2
 )]
-#[derive(Default)]
 struct VozApo {
+    kind: Kind,
     state: Mutex<State>,
 }
 
 impl VozApo {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            state: Mutex::default(),
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -342,7 +442,7 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
     fn Reset(&self) -> Result<()> {
         guard(Ok(()), || {
             if let Some(locked) = self.state().locked.as_mut() {
-                locked.voice.reset();
+                locked.chain.reset();
             }
             Ok(())
         })
@@ -353,7 +453,7 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
         guard(Ok(0), || {
             let state = self.state();
             Ok(state.locked.as_ref().map_or(0, |l| {
-                (l.voice.latency() as f64 / f64::from(l.rate) * 1e7) as i64
+                (l.chain.latency() as f64 / f64::from(l.rate) * 1e7) as i64
             }))
         })
     }
@@ -361,9 +461,9 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
     fn GetRegistrationProperties(&self) -> Result<*mut APO_REG_PROPERTIES> {
         guard(Err(E_FAIL.into()), || {
             let props = APO_REG_PROPERTIES {
-                clsid: CLSID_MIXER_VOZ,
+                clsid: self.kind.clsid(),
                 Flags: APO_FLAG_DEFAULT,
-                szFriendlyName: wide("Mixer Voz"),
+                szFriendlyName: wide(self.kind.name()),
                 szCopyrightInfo: wide("Mixer (MIT)"),
                 u32MajorVersion: 1,
                 u32MinorVersion: 0,
@@ -395,13 +495,15 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
                 return Err(E_INVALIDARG.into());
             }
             let mut state = self.state();
-            if state.live.is_some() {
+            if state.voice.is_some() || state.sound.is_some() {
                 return Err(APOERR_ALREADY_INITIALIZED.into());
             }
             // SAFETY: `data` no es nulo y tiene `size` bytes (lo da Windows).
-            let mic = unsafe { endpoint_guid(size, data) };
-            let live = Live::new(mic);
-            state.live = Some(live);
+            let endpoint = unsafe { endpoint_guid(size, data) };
+            match self.kind {
+                Kind::Voice => state.voice = Some(Live::new(endpoint)),
+                Kind::Sound => state.sound = Some(Live::new(endpoint)),
+            }
             Ok(())
         })
     }
@@ -479,19 +581,38 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             if state.locked.is_some() {
                 return Err(APOERR_APO_LOCKED.into());
             }
-            // Sin `Initialize` (no debería pasar) valen los ajustes generales.
-            let live = state.live.get_or_insert_with(|| Live::new(None)).clone();
-            let seen = live.version();
-            let voice =
-                Voice::new(rate, channels, live.get()).ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
-            live::mark_loaded(live.mic());
+            let chain = match self.kind {
+                Kind::Voice => {
+                    // Sin `Initialize` (no debería pasar) valen los ajustes generales.
+                    let live = state.voice.get_or_insert_with(|| Live::new(None)).clone();
+                    let seen = live.version();
+                    let voice = Voice::new(rate, channels, live.get())
+                        .ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
+                    live.mark_loaded();
+                    Chain::Voice {
+                        voice: Box::new(voice),
+                        live,
+                        seen,
+                    }
+                }
+                Kind::Sound => {
+                    let live = state.sound.get_or_insert_with(|| Live::new(None)).clone();
+                    let seen = live.version();
+                    let output = Output::new(rate, channels, &live.get())
+                        .ok_or(APOERR_FORMAT_NOT_SUPPORTED)?;
+                    live.mark_loaded();
+                    Chain::Sound {
+                        output: Box::new(output),
+                        live,
+                        seen,
+                    }
+                }
+            };
             state.locked = Some(Locked {
                 channels,
                 max_frames: input.u32MaxFrameCount as usize,
                 rate,
-                voice,
-                live,
-                seen,
+                chain,
             });
             Ok(())
         })
@@ -538,13 +659,6 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             if input.pBuffer == 0 || output.pBuffer == 0 || len == 0 {
                 return;
             }
-            if let Some(settings) = locked.live.changed(&mut locked.seen) {
-                locked.voice.apply(&settings);
-            }
-            let watching = locked.live.watching();
-            if watching != locked.voice.is_metering() {
-                locked.voice.set_metering(watching);
-            }
             // SAFETY: los búferes de Windows tienen al menos `max_frames`
             // cuadros de `channels` muestras f32 (lo dijo en LockForProcess)
             // y `frames` está acotado a eso. Si son distintos no se pisan
@@ -559,10 +673,7 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
                 let src = unsafe { std::slice::from_raw_parts(input.pBuffer as *const f32, len) };
                 out.copy_from_slice(src);
             }
-            locked.voice.process(out);
-            if let Some(meters) = locked.voice.meters() {
-                locked.live.publish(&meters);
-            }
+            locked.chain.process(out);
         });
     }
 
@@ -606,6 +717,8 @@ mod tests {
     fn el_clsid_coincide_con_el_del_ayudante() {
         let text = ids::APO_CLSID.trim_matches(['{', '}']);
         assert_eq!(GUID::try_from(text).unwrap(), CLSID_MIXER_VOZ);
+        let text = ids::SOUND_CLSID.trim_matches(['{', '}']);
+        assert_eq!(GUID::try_from(text).unwrap(), CLSID_MIXER_SONIDO);
     }
 
     #[test]
@@ -664,9 +777,29 @@ mod tests {
     }
 
     fn create() -> IAudioProcessingObject {
-        let factory: IClassFactory = Factory.into();
+        create_kind(Kind::Voice)
+    }
+
+    fn create_kind(kind: Kind) -> IAudioProcessingObject {
+        let factory: IClassFactory = Factory(kind).into();
         // SAFETY: llamada COM normal, sin agregación.
         unsafe { factory.CreateInstance(None) }.unwrap()
+    }
+
+    #[test]
+    fn el_efecto_de_sonido_se_prepara_y_procesa() {
+        let apo = create_kind(Kind::Sound);
+        // SAFETY: COM normal; Windows libera las propiedades con CoTaskMemFree.
+        unsafe {
+            let props = apo.GetRegistrationProperties().unwrap();
+            assert_eq!((*props).clsid, CLSID_MIXER_SONIDO);
+            CoTaskMemFree(Some(props as *const c_void));
+        }
+        lock(&apo, true).unwrap();
+        let input: Vec<f32> = (0..960).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let mut out = vec![0.0; 960];
+        assert_eq!(process(&apo, &input, &mut out, false), 480);
+        assert!(out.iter().zip(&input).all(|(a, b)| (a - b).abs() < 1e-4), "neutro al empezar");
     }
 
     fn lock(apo: &IAudioProcessingObject, float: bool) -> Result<()> {
@@ -854,7 +987,7 @@ mod tests {
         // SAFETY: `fake` es un IUnknown válido mientras dura la prueba.
         let outer_unknown = unsafe { IUnknown::from_raw_borrowed(&outer_ptr) }.unwrap();
 
-        let factory: IClassFactory = Factory.into();
+        let factory: IClassFactory = Factory(Kind::Voice).into();
         // Pedir otra cosa que IUnknown estando agregado es un error de COM.
         // SAFETY: llamadas COM con punteros válidos.
         unsafe {

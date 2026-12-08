@@ -383,6 +383,14 @@ impl Limiter {
         self.gain = 1.0;
     }
 
+    /// Otro techo (amplitud, de 0 a 1). Lo que ya sonaba por encima baja
+    /// al instante en el cuadro siguiente.
+    pub fn set_ceiling(&mut self, ceiling: f32) {
+        if ceiling.is_finite() && ceiling > 0.0 {
+            self.ceiling = ceiling.min(1.0);
+        }
+    }
+
     /// Limita el cuadro en el sitio.
     pub fn process(&mut self, frame: &mut [f32]) {
         self.gain += (1.0 - self.gain) * self.release;

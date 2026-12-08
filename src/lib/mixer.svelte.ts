@@ -167,6 +167,16 @@ class Mixer {
     await this.#loadState();
   }
 
+  async saveSoundPreset(name: string, bands: VozBand[]): Promise<void> {
+    await this.#serial(() => api.saveSoundPreset(name, bands));
+    await this.#loadState();
+  }
+
+  async deleteSoundPreset(name: string): Promise<void> {
+    await this.#serial(() => api.deleteSoundPreset(name));
+    await this.#loadState();
+  }
+
   /** Vuelve a pedir el estado completo (el mezclador pequeño, al abrirse). */
   refresh(): Promise<void> {
     return this.#loadState();
