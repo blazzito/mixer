@@ -224,8 +224,21 @@ const EFFECTS: [(&str, &str); 2] = [
 ];
 
 fn is_ours(fx: &Key, slot: &str) -> bool {
-    fx.get_string(slot)
-        .is_ok_and(|v| v.eq_ignore_ascii_case(ids::APO_CLSID))
+    holds_only(fx, slot, ids::APO_CLSID)
+}
+
+/// ¿Está en `slot` solo el efecto `clsid`? Puede estar como texto o como
+/// lista (la forma compuesta, que Windows pide en algunos dispositivos): si
+/// no se reconoce en las dos, al reinstalar parecería de otro programa.
+fn holds_only(fx: &Key, slot: &str, clsid: &str) -> bool {
+    let same = |v: &str| v.trim_end_matches('\0').eq_ignore_ascii_case(clsid);
+    if let Ok(list) = fx.get_multi_string(slot) {
+        let list: Vec<&String> = list.iter().filter(|v| !v.is_empty()).collect();
+        if !list.is_empty() {
+            return list.iter().all(|v| same(v));
+        }
+    }
+    fx.get_string(slot).is_ok_and(|v| same(&v))
 }
 
 // --- lista ------------------------------------------------------------------------
@@ -711,6 +724,23 @@ mod tests {
         ] {
             assert!(endpoint_guid(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reconoce_su_efecto_como_texto_y_como_lista() {
+        let path = format!(r"Software\MixerVozPrueba-{}", std::process::id());
+        let key = windows_registry::CURRENT_USER.create(&path).unwrap();
+        key.set_string("texto", ids::SOUND_CLSID).unwrap();
+        key.set_multi_string("lista", &[ids::SOUND_CLSID]).unwrap();
+        key.set_multi_string("mezcla", &[ids::SOUND_CLSID, "{otro}"]).unwrap();
+        key.set_string("otro", "{8FA68DBE-C6EE-440D-93E7-58F66CF9B355}").unwrap();
+        assert!(holds_only(&key, "texto", ids::SOUND_CLSID));
+        assert!(holds_only(&key, "lista", ids::SOUND_CLSID));
+        assert!(!holds_only(&key, "mezcla", ids::SOUND_CLSID));
+        assert!(!holds_only(&key, "otro", ids::SOUND_CLSID));
+        assert!(!holds_only(&key, "no-existe", ids::SOUND_CLSID));
+        drop(key);
+        windows_registry::CURRENT_USER.remove_tree(&path).unwrap();
     }
 
     #[test]

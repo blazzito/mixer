@@ -544,7 +544,7 @@
 
     <div class="legend" aria-hidden="true">
       <span class="key curve-key"></span>Curva
-      {#if voice}<span class="key voice-key"></span>Tu voz ahora{/if}
+      {#if voice}<span class="key voice-key"></span>{sound ? "Lo que suena ahora" : "Tu voz ahora"}{/if}
     </div>
 
     {#if shown !== null}

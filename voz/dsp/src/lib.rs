@@ -18,6 +18,7 @@ pub mod filter;
 pub mod ids;
 pub mod meter;
 pub mod mix;
+#[cfg(feature = "cadena")]
 pub mod output;
 pub mod settings;
 pub mod sound;
@@ -25,6 +26,7 @@ pub mod sound;
 pub mod voice;
 
 pub use meter::Meters;
+#[cfg(feature = "cadena")]
 pub use output::Output;
 pub use settings::Settings;
 pub use sound::SoundSettings;

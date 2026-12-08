@@ -2,16 +2,22 @@
 //! altavoces), sobre todo lo que suena por ella ya mezclado.
 //!
 //! Cadena: ecualizador → "Nivelar volumen" → "Subir volumen" → limitador.
-//! El limitador va siempre al final: con "Protección de oídos" su tope es el
-//! que elige el usuario; sin ella, justo bajo el máximo, para que subir el
-//! volumen o los graves nunca distorsione.
+//! El limitador va al final: con "Protección de oídos" su tope es el que
+//! elige el usuario; sin ella, justo bajo el máximo y solo si algún bloque
+//! puede subir el nivel, para que subir el volumen o los graves nunca
+//! distorsione. Con todo apagado el audio sale exactamente como entró.
 //!
 //! Cada bloque se enciende y se apaga mezclándose suavemente (unos 20 ms),
 //! igual que en Mejorar voz. Tiempo real: [`Output::process`] y
 //! [`Output::apply`] no reservan memoria.
+//!
+//! Medidores (solo mientras Mixer tiene el panel abierto): nivel de entrada
+//! y salida, cuánto baja Nivelar volumen, cuánto actúa el limitador y el
+//! espectro de lo que suena, antes del ecualizador.
 
 use crate::dynamics::{Compressor, Limiter, db_to_gain};
 use crate::eq::Eq;
+use crate::meter::{Meters, Probe, Stat};
 use crate::mix::{MAX_CHANNELS, Mix, blend, fade_coef};
 use crate::sound::SoundSettings;
 
@@ -27,11 +33,14 @@ pub struct Output {
     /// Ganancia de "Subir volumen" (se mueve suave hacia `boost_target`).
     boost: f32,
     boost_target: f32,
+    /// "Protección de oídos" encendida (el limitador actúa siempre).
+    protect: bool,
     eq: Eq,
     compressor: Compressor,
     limiter: Limiter,
     /// Estaba apagado del todo: al volver se limpia el estado de la cadena.
     resting: bool,
+    probe: Probe,
 }
 
 fn on(flag: bool) -> f32 {
@@ -53,10 +62,12 @@ impl Output {
             level_mix: Mix::new(on(s.level)),
             boost: 1.0,
             boost_target: 1.0,
+            protect: false,
             eq: Eq::new(rate, channels, &s.bands),
             compressor: Compressor::new(rate, 0.0),
             limiter: Limiter::new(rate),
             resting: false,
+            probe: Probe::new(rate),
         };
         output.apply(&s);
         output.boost = output.boost_target;
@@ -76,12 +87,27 @@ impl Output {
         } else {
             1.0
         };
+        self.protect = s.protect;
         let ceiling = if s.protect {
             -(s.protect_db as f32)
         } else {
             SAFETY_CEILING_DB
         };
         self.limiter.set_ceiling(db_to_gain(ceiling));
+    }
+
+    /// Enciende o apaga los medidores (sin reservar memoria).
+    pub fn set_metering(&mut self, on: bool) {
+        self.probe.set_on(on);
+    }
+
+    pub fn is_metering(&self) -> bool {
+        self.probe.is_on()
+    }
+
+    /// Medidas nuevas, unas 30 veces por segundo mientras están encendidos.
+    pub fn meters(&mut self) -> Option<Meters> {
+        self.probe.take()
     }
 
     pub fn reset(&mut self) {
@@ -104,9 +130,13 @@ impl Output {
                     *s = 0.0;
                 }
             }
+            self.probe.add(Stat::Input, frame);
             if self.wet.idle() {
                 // Apagado del todo: el audio pasa tal cual, sin gastar CPU.
                 self.resting = true;
+                self.probe.spectrum(frame);
+                self.probe.add(Stat::Output, frame);
+                self.probe.frame_done();
                 continue;
             }
             if self.resting {
@@ -116,26 +146,46 @@ impl Output {
             let wet = self.wet.step(fade);
             dry.copy_from_slice(frame);
 
+            self.probe.spectrum(frame);
             let eq = &mut self.eq;
             blend(&mut self.eq_mix, fade, frame, |f| eq.process_frame(f));
+            self.probe.add(Stat::LevelIn, frame);
             let comp = &mut self.compressor;
             blend(&mut self.level_mix, fade, frame, |f| {
                 let g = comp.gain(f);
                 f.iter_mut().for_each(|s| *s *= g);
             });
+            self.probe.add(Stat::LevelOut, frame);
             self.boost += (self.boost_target - self.boost) * fade;
             let boost = self.boost;
             if boost != 1.0 {
                 frame.iter_mut().for_each(|s| *s *= boost);
             }
-            self.limiter.process(frame);
+            self.probe.add(Stat::LimiterIn, frame);
+            // Sin protección, solo hace falta si algo puede subir el nivel
+            // (o aún se está apagando).
+            let raising = !self.eq_mix.idle()
+                || !self.level_mix.idle()
+                || self.boost_target != 1.0
+                || (self.boost - 1.0).abs() > 1e-4;
+            if self.protect || raising {
+                self.limiter.process(frame);
+            } else {
+                self.limiter.reset();
+            }
+            self.probe.add(Stat::LimiterOut, frame);
 
             if wet < 1.0 {
                 for (y, x) in frame.iter_mut().zip(dry.iter()) {
                     *y = *x + (*y - *x) * wet;
                 }
             }
+            self.probe.add(Stat::Output, frame);
+            self.probe.frame_done();
         }
+        // "Subir volumen" en dB, para el panel.
+        self.probe
+            .set_gain(20.0 * self.boost.max(1e-6).log10());
     }
 }
 
@@ -196,6 +246,15 @@ mod tests {
     }
 
     #[test]
+    fn con_todo_apagado_sale_igual_aunque_llegue_al_maximo() {
+        let mut out = Output::new(RATE, 2, &SoundSettings::default()).unwrap();
+        let input = tone(440.0, 1.0, 9600, 2);
+        let mut buf = input.clone();
+        run(&mut out, &mut buf, 2);
+        assert_eq!(buf, input);
+    }
+
+    #[test]
     fn la_proteccion_pone_el_tope() {
         let s = SoundSettings {
             protect: true,
@@ -221,6 +280,25 @@ mod tests {
         let mut buf = input.clone();
         run(&mut out, &mut buf, 6);
         assert_eq!(buf, input);
+    }
+
+    #[test]
+    fn mide_solo_si_se_pide() {
+        let s = SoundSettings {
+            boost: true,
+            boost_pct: 200,
+            ..SoundSettings::default()
+        };
+        let mut out = Output::new(RATE, 2, &s).unwrap();
+        let mut buf = tone(440.0, 0.1, 9600, 2);
+        run(&mut out, &mut buf, 2);
+        assert!(out.meters().is_none(), "apagado no mide");
+        out.set_metering(true);
+        let mut buf = tone(440.0, 0.1, 9600, 2);
+        run(&mut out, &mut buf, 2);
+        let m = out.meters().expect("medidas");
+        assert!((m.gain_db - 6.02).abs() < 0.1, "{}", m.gain_db);
+        assert!(m.output_db > m.input_db + 5.0, "sube: {} > {}", m.output_db, m.input_db);
     }
 
     #[test]

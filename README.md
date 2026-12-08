@@ -16,6 +16,8 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Micrófono**: una columna con el micrófono predeterminado de Windows (se puede cambiar desde ahí), su volumen y silencio, un medidor, "Escuchar este dispositivo" y las apps que lo están usando, que se iluminan mientras reciben voz.
 - **Atajo del micrófono**: una tecla o combinación que tú eliges, con tres modos (pulsar para hablar, silenciar/activar y pulsar para silenciar), un sonido corto opcional y un aviso en pantalla que no quita el foco al juego.
 - **Avisos en pantalla**: al silenciar o activar el micrófono con el atajo, y al mover con el dial el volumen de un canal (el número grande y el canal debajo). No quitan el foco ni reciben clics; en Configuración se elige dónde salen y cuáles se muestran.
+- **Mejorar sonido**: un efecto propio de Mixer sobre una salida (auriculares, altavoces) para todo lo que suena por ella: ecualizador grande con preajustes, nivelar volumen (modo noche), subir volumen hasta 300 % y protección de oídos con el tope que elijas, con medidores. Ver [Mejorar sonido](#mejorar-sonido).
+- **Configuración por secciones**: General, Micrófono, Avisos, Dispositivos (cada micrófono y salida con su estado, Mejorar voz o Mejorar sonido, y los deshabilitados o desconectados) y Acerca de.
 - **Mejorar voz**: un efecto propio de Mixer sobre tu micrófono, para todas las apps. Quita ruido de fondo, filtra graves, cierra el micro cuando no hablas (puerta), ecualiza (editor grande con preajustes y tu voz en vivo), suaviza las eses, nivela la voz y la limita para que no sature. Ajustes por micrófono, preajustes propios y medidores de cada mejora. Ver [Mejorar voz](#mejorar-voz).
 - **Mezclador rápido**: un clic en el icono de la bandeja abre una ventanita junto a ella con el Maestro y los canales (volumen y silencio). Doble clic abre Mixer completo.
 - **Deshabilitar dispositivos** desde las listas de salidas y de micrófonos: la X lo deshabilita en Windows (como el panel de Sonido) y pasa al grupo "Deshabilitados", donde el ✓ lo vuelve a habilitar.
@@ -33,7 +35,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 ## Instalación
 
 1. Descarga `Mixer_<versión>_x64-setup.exe` de [GitHub Releases](https://github.com/blazzito/mixer/releases/latest).
-2. Ejecútalo. Se instala solo para tu usuario y no pide permisos de administrador (solo los pide Mejorar voz, al instalarlo en un micrófono).
+2. Ejecútalo. Se instala solo para tu usuario y no pide permisos de administrador (solo los piden Mejorar voz y Mejorar sonido, al instalarlos en un micrófono o una salida).
 
 El instalador no está firmado con un certificado de código, así que Windows SmartScreen puede mostrar un aviso. Para continuar: **Más información → Ejecutar de todas formas**.
 
@@ -48,10 +50,10 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 - **Qué escribe en tu equipo:**
   - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB). Si un archivo no se puede leer, se aparta como `<nombre>.dañado` en vez de borrarse. La versión de desarrollo usa `%APPDATA%\Mixer-dev\`.
   - El valor `Mixer` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Iniciar con Windows). Al desactivar la opción también se borra su entrada en `...\Explorer\StartupApproved\Run`. El desinstalador quita ambos.
-  - Con Mejorar voz: los ajustes de cada micrófono en `HKLM\SOFTWARE\Mixer\Voz\Micros\{micrófono}` (el instalador de Mejorar voz deja que tu usuario los cambie). Lo demás lo escribe solo ese instalador; ver [Mejorar voz](#mejorar-voz).
-- **Sin administrador, drivers ni servicios.** La única excepción es instalar, actualizar o quitar Mejorar voz, que pide permiso con el aviso de Windows (UAC) cada vez. No instala dispositivos de audio virtuales.
+  - Con Mejorar voz o Mejorar sonido: los ajustes de cada micrófono en `HKLM\SOFTWARE\Mixer\Voz\Micros\{micrófono}` y de cada salida en `HKLM\SOFTWARE\Mixer\Sonido\Salidas\{salida}` (su instalador deja que tu usuario los cambie). Lo demás lo escribe solo ese instalador; ver [Mejorar voz](#mejorar-voz).
+- **Sin administrador, drivers ni servicios.** La única excepción es instalar, actualizar o quitar Mejorar voz o Mejorar sonido, que pide permiso con el aviso de Windows (UAC) cada vez. No instala dispositivos de audio virtuales.
 - **No se mete en otros procesos:** no inyecta código ni lee su memoria. De cada app solo consulta la ruta de su ejecutable (con `PROCESS_QUERY_LIMITED_INFORMATION`) para mostrar su nombre e icono.
-- **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows. Mejorar voz procesa tu voz al vuelo dentro del audio de Windows, sin guardarla; a Mixer solo le pasa niveles y un espectro de 64 bandas para los medidores, y solo mientras miras su panel.
+- **No graba audio.** Los medidores leen solo el nivel de pico que publica Windows. Mejorar voz y Mejorar sonido procesan el audio al vuelo dentro del audio de Windows, sin guardarlo; a Mixer solo le pasan niveles y un espectro de 64 bandas para los medidores, y solo mientras miras su panel.
 - **Solo las teclas de volumen.** Para que el dial mueva un canal, Mixer registra subir, bajar y silenciar volumen como atajos de Windows (`RegisterHotKey`) solo mientras hay un canal marcado. Windows le avisa únicamente de esas tres teclas: Mixer no ve ninguna otra. Está en [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Atajo del micrófono sin ver tu teclado.** El atajo que eliges se registra con `RegisterHotKey`: Windows le avisa solo de esa combinación. Para saber cuándo la sueltas (en los modos de mantener pulsado), mientras está pulsada Mixer consulta el estado de esa tecla y de ninguna otra. Está en [`src-tauri/src/audio/mic_hotkey.rs`](src-tauri/src/audio/mic_hotkey.rs).
 - **Micrófono abierto sin leer el audio.** Windows solo calcula el nivel de un micrófono mientras alguien lo tiene abierto. Por eso, mientras la ventana de Mixer está enfocada, Mixer lo abre sin pedir nunca las muestras de audio: no puede oír, grabar ni guardar nada. Windows muestra entonces el ícono de "micrófono en uso". Los micrófonos que Windows identifica como Bluetooth no se abren, porque eso pasaría los audífonos al modo llamada.
@@ -84,6 +86,14 @@ Después reinicia el servicio de audio de Windows (el sonido se corta unos segun
 **Quitarlo** (en el panel, "Quitar de este micrófono") deja el micrófono exactamente como estaba, con la copia guardada. **Desinstalar Mixer** también lo quita de todos los micrófonos, con el mismo permiso.
 
 Límites: no hace cancelación de eco, no se aplica a apps que abren el micrófono en modo exclusivo o sin efectos, y es el mismo efecto para todas las apps.
+
+## Mejorar sonido
+
+Lo mismo que Mejorar voz, pero sobre una salida: un efecto de audio de Windows de Mixer que procesa todo lo que suena por esos auriculares o altavoces, ya mezclado. Los bloques van en este orden: ecualizador, nivelar volumen, subir volumen (hasta 300 %) y un limitador final, que con la protección de oídos usa el tope que elijas. Con todo apagado, el sonido sale exactamente como entró.
+
+Se instala desde **Configuración > Dispositivos**, con el mismo ayudante y el mismo permiso de administrador que Mejorar voz. Va en el hueco de "efecto de punto final" de la salida, que suele estar libre: no toca los efectos del fabricante ni las mejoras de Windows (si ese hueco ya lo usa otro programa, no se cambia nada). El ayudante guarda copia de lo que cambia en `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, y los ajustes de cada salida van en `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Quitarlo** deja la salida como estaba, y **desinstalar Mixer** también lo quita.
+
+Límites: es por salida, no por app (todo lo que suena por esa salida pasa por el mismo efecto), y los juegos que usan la salida en modo exclusivo suenan sin él.
 
 ## Compilar desde el código
 

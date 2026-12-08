@@ -367,6 +367,8 @@ export const api = {
   /** null mientras no lleguen (nadie usa el micrófono, o el efecto aún no vio el aviso). */
   getVozMeters: () => invoke<VozMeters | null>("get_voz_meters"),
   stopVozMeters: () => invoke("stop_voz_meters"),
+  getSoundMeters: (deviceId: string) => invoke<VozMeters | null>("get_sound_meters", { deviceId }),
+  stopSoundMeters: () => invoke("stop_sound_meters"),
   getDevicesOverview: () => invoke<DevicesOverview>("get_devices_overview"),
   getSoundSettings: (deviceId: string) => invoke<SoundSettings>("get_sound_settings", { deviceId }),
   setSoundSettings: (deviceId: string, settings: SoundSettings) =>

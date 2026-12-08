@@ -53,6 +53,8 @@ fn main() {
         "delete_voz_preset",
         "get_devices_overview",
         "get_sound_settings",
+        "get_sound_meters",
+        "stop_sound_meters",
         "set_sound_settings",
         "install_sound",
         "remove_sound",

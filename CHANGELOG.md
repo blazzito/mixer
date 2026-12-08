@@ -3,6 +3,25 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.7.0
+
+- Mejorar sonido: un efecto de Mixer sobre una salida (auriculares,
+  altavoces) para todo lo que suena por ella. Ecualizador grande con
+  preajustes para escuchar (más graves, voces claras, pasos en juegos,
+  música, películas, noche…), Nivelar volumen (modo noche), Subir volumen
+  hasta 300 % para lo que suena muy bajo y Protección de oídos con el
+  tope que elijas. Un limitador final evita que se distorsione. Con
+  medidores y el espectro de lo que suena. Se instala desde
+  Configuración > Dispositivos y pide permiso de administrador una vez
+  por salida.
+- Configuración nueva: más grande y por secciones (General, Micrófono,
+  Avisos, Dispositivos y Acerca de). En Dispositivos, cada micrófono y
+  salida con su Mejorar voz o Mejorar sonido, y los deshabilitados y
+  desconectados juntos en una sección que se despliega. En Acerca de
+  puedes volver a ver las novedades.
+- Al instalar Mejorar voz, Mixer ya no da por fallida una instalación
+  que sí funcionó cuando algo estaba sonando.
+
 ## 0.6.0
 
 - Apps a su canal solas: Mixer reconoce juegos (por la carpeta de Steam,

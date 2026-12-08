@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-sound-meters"
+description = "Enables the get_sound_meters command without any pre-configured scope."
+commands.allow = ["get_sound_meters"]
+
+[[permission]]
+identifier = "deny-get-sound-meters"
+description = "Denies the get_sound_meters command without any pre-configured scope."
+commands.deny = ["get_sound_meters"]

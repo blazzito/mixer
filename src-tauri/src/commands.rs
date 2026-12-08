@@ -58,6 +58,8 @@ pub const NAMES: &[&str] = &[
     "delete_voz_preset",
     "get_devices_overview",
     "get_sound_settings",
+    "get_sound_meters",
+    "stop_sound_meters",
     "set_sound_settings",
     "install_sound",
     "remove_sound",
@@ -416,6 +418,21 @@ pub async fn get_sound_settings(engine: State<'_, EngineHandle>, device_id: Stri
     check_output(&engine, &device_id).await?;
     let settings = crate::sound::settings(&device_id)?;
     Ok(serde_json::to_value(settings).unwrap_or(serde_json::Value::Null))
+}
+
+/// "Mejorar sonido": medidores del panel de una salida (`null` mientras no
+/// lleguen). Llamarlo es lo que le pide al efecto que mida.
+#[tauri::command]
+pub async fn get_sound_meters(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
+    check_output(&engine, &device_id).await?;
+    let meters = crate::sound::meters(&device_id)?;
+    Ok(serde_json::to_value(meters).unwrap_or(serde_json::Value::Null))
+}
+
+/// "Mejorar sonido": el panel se cerró, el efecto deja de medir.
+#[tauri::command]
+pub fn stop_sound_meters() {
+    crate::voz::stop_meters();
 }
 
 /// "Mejorar sonido": guarda los ajustes de una salida (Rust los valida y

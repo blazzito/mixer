@@ -18,6 +18,8 @@ The interface is in Spanish.
 - **Microphone**: a column with the Windows default microphone (you can switch it from there), its volume and mute, a level meter, "Listen to this device", and the apps that are using it, which light up while they receive your voice.
 - **Microphone hotkey**: a key or combination you choose, with three modes (push to talk, toggle mute and push to mute), an optional short sound and an on-screen notice that does not take focus away from your game.
 - **On-screen notices**: when you mute or unmute the microphone with the hotkey, and when the dial changes a channel's volume (a big number with the channel below). They never take focus or receive clicks; in Settings you choose where they appear and which ones are shown.
+- **Mejorar sonido** (improve sound): Mixer's own effect on an output (headphones, speakers) for everything that plays through it: a large equalizer with presets, volume leveling (night mode), a volume boost up to 300% and ear protection with the ceiling you choose, with meters. See [Mejorar sonido](#mejorar-sonido).
+- **Settings in sections**: General, Microphone, Notices, Devices (each microphone and output with its state, Mejorar voz or Mejorar sonido, and the disabled or disconnected ones) and About.
 - **Mejorar voz** (improve voice): Mixer's own effect on your microphone, for every app. It removes background noise, filters low rumble, closes the mic when you are not talking (gate), equalizes (a large editor with presets and your live voice), softens harsh "s" sounds, levels your voice and limits it so it never clips. Per-microphone settings, your own presets and meters for each stage. See [Mejorar voz](#mejorar-voz).
 - **Quick mixer**: one click on the tray icon opens a small window next to it with the Master and the channels (volume and mute). Double click opens the full Mixer.
 - **Disable devices** from the output and microphone lists: the X disables it in Windows (like the Sound control panel) and moves it to the "Deshabilitados" (disabled) group, where the ✓ enables it again.
@@ -35,7 +37,7 @@ The interface is in Spanish.
 ## Install
 
 1. Download `Mixer_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/blazzito/mixer/releases/latest).
-2. Run it. It installs for your user only and does not ask for administrator rights (only Mejorar voz asks, when you install it on a microphone).
+2. Run it. It installs for your user only and does not ask for administrator rights (only Mejorar voz and Mejorar sonido ask, when you install them on a microphone or an output).
 
 The installer is not code-signed, so Windows SmartScreen may show a warning. To continue: **More info → Run anyway**.
 
@@ -50,10 +52,10 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 - **What it writes on your computer:**
   - `%APPDATA%\Mixer\` (`config.json`, its backup `config.json.bak`, and logs in `logs\`, at most 5 files of 1 MB). A file that cannot be read is set aside as `<name>.dañado` instead of being deleted. The development build uses `%APPDATA%\Mixer-dev\`.
   - The `Mixer` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Start with Windows). Turning the option off also deletes its entry in `...\Explorer\StartupApproved\Run`. The uninstaller removes both.
-  - With Mejorar voz: each microphone's settings in `HKLM\SOFTWARE\Mixer\Voz\Micros\{microphone}` (the Mejorar voz installer lets your user change them). Everything else is written only by that installer; see [Mejorar voz](#mejorar-voz).
-- **No administrator rights, drivers or services.** The only exception is installing, updating or removing Mejorar voz, which asks for permission through the Windows prompt (UAC) each time. It does not install virtual audio devices.
+  - With Mejorar voz or Mejorar sonido: each microphone's settings in `HKLM\SOFTWARE\Mixer\Voz\Micros\{microphone}` and each output's in `HKLM\SOFTWARE\Mixer\Sonido\Salidas\{output}` (its installer lets your user change them). Everything else is written only by that installer; see [Mejorar voz](#mejorar-voz).
+- **No administrator rights, drivers or services.** The only exception is installing, updating or removing Mejorar voz or Mejorar sonido, which asks for permission through the Windows prompt (UAC) each time. It does not install virtual audio devices.
 - **Does not touch other processes:** no code injection, no reading their memory. For each app it only queries its executable path (with `PROCESS_QUERY_LIMITED_INFORMATION`) to show its name and icon.
-- **Does not record audio.** The meters only read the peak level that Windows exposes. Mejorar voz processes your voice on the fly inside Windows audio, without saving it; it only hands Mixer levels and a 64-band spectrum for its meters, and only while you are looking at its panel.
+- **Does not record audio.** The meters only read the peak level that Windows exposes. Mejorar voz and Mejorar sonido process audio on the fly inside Windows audio, without saving it; they only hand Mixer levels and a 64-band spectrum for their meters, and only while you are looking at their panel.
 - **Only the volume keys.** For the dial to move a channel, Mixer registers volume up, volume down and mute as Windows hotkeys (`RegisterHotKey`) only while a channel is marked. Windows only tells it about those three keys: Mixer never sees any other key. It lives in [`src-tauri/src/audio/volume_keys.rs`](src-tauri/src/audio/volume_keys.rs).
 - **Microphone hotkey without watching your keyboard.** The hotkey you choose is registered with `RegisterHotKey`: Windows only tells Mixer about that combination. To know when you release it (in the hold modes), while it is held Mixer checks the state of that key and no other. It lives in [`src-tauri/src/audio/mic_hotkey.rs`](src-tauri/src/audio/mic_hotkey.rs).
 - **Microphone opened without reading the audio.** Windows only computes a microphone's level while something has it open. So, while the Mixer window is focused, Mixer opens it without ever requesting the audio samples: it cannot hear, record or save anything. Windows then shows its "microphone in use" icon. Microphones that Windows reports as Bluetooth are not opened, because that would switch the headset to call mode.
@@ -86,6 +88,14 @@ It then restarts the Windows audio service (sound cuts out for a few seconds). M
 **Removing it** (in the panel, "Quitar de este micrófono") leaves the microphone exactly as it was, from the backup. **Uninstalling Mixer** also removes it from every microphone, with the same permission prompt.
 
 Limits: no echo cancellation, it does not apply to apps that open the microphone in exclusive or raw mode, and it is the same effect for every app.
+
+## Mejorar sonido
+
+The same as Mejorar voz, but on an output: a Windows audio effect made by Mixer that processes everything playing through those headphones or speakers, already mixed. The stages run in this order: equalizer, volume leveling, volume boost (up to 300%) and a final limiter, which with ear protection uses the ceiling you choose. With everything off, the sound comes out exactly as it went in.
+
+It is installed from **Configuración > Dispositivos** (Settings > Devices), with the same helper and the same administrator prompt as Mejorar voz. It goes into the output's "endpoint effect" slot, which is usually free: it does not touch the manufacturer's effects or Windows enhancements (if another program already uses that slot, nothing is changed). The helper backs up what it changes in `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, and each output's settings live in `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Removing it** leaves the output as it was, and **uninstalling Mixer** removes it too.
+
+Limits: it is per output, not per app (everything playing through that output goes through the same effect), and games that use the output in exclusive mode play without it.
 
 ## Build from source
 

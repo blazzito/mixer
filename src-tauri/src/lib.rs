@@ -144,6 +144,8 @@ pub fn run() -> Result<(), String> {
             commands::delete_voz_preset,
             commands::get_devices_overview,
             commands::get_sound_settings,
+            commands::get_sound_meters,
+            commands::stop_sound_meters,
             commands::set_sound_settings,
             commands::install_sound,
             commands::remove_sound,

@@ -6,8 +6,11 @@
   //
   // Los cambios se mandan a Rust mientras se mueven (como mucho cada 80 ms);
   // Rust los valida y el efecto los toma en vivo.
+  //
+  // Mientras está abierto pide los medidores (~20 veces por segundo): el
+  // efecto solo mide mientras alguien los pide, y al cerrar se le avisa.
   import { untrack } from "svelte";
-  import { api, type SoundSettings } from "./api";
+  import { api, type SoundSettings, type VozMeters } from "./api";
   import { curveDb, logFreqs } from "./eqmath";
   import { presetName, SOUND_PRESETS } from "./eqpresets";
   import Icon from "./Icon.svelte";
@@ -27,6 +30,7 @@
   } = $props();
 
   const SAVE_MS = 80;
+  const METERS_MS = 50;
 
   let dialog: HTMLDialogElement | undefined = $state();
   let settings = $state<SoundSettings | null>(null);
@@ -45,6 +49,41 @@
     .getSoundSettings(untrack(() => deviceId))
     .then((s) => (settings = s))
     .catch((e: unknown) => (loadError = String(e)));
+
+  // --- Medidores -------------------------------------------------------------
+
+  let meters = $state<VozMeters | null>(null);
+  let watching = true;
+
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function pollMeters(): Promise<void> {
+    const id = untrack(() => deviceId);
+    while (watching) {
+      try {
+        const m = await api.getSoundMeters(id);
+        if (watching) meters = m;
+      } catch {
+        meters = null;
+        await sleep(1000);
+      }
+      await sleep(METERS_MS);
+    }
+  }
+  void pollMeters();
+
+  $effect(() => () => {
+    watching = false;
+    api.stopSoundMeters().catch(() => {});
+  });
+
+  /** Ancho (0-100 %) de un nivel en dBFS, de −60 a 0. */
+  const levelPct = (db: number): number => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+
+  function dbText(db: number): string {
+    const sign = db > 0 ? "+" : db < 0 ? "−" : "";
+    return `${sign}${Math.abs(db).toLocaleString("es", { maximumFractionDigits: 1 })} dB`;
+  }
 
   function close(removed = false): void {
     compareEnd();
@@ -147,6 +186,15 @@
   }
 </script>
 
+{#snippet act(db: number | undefined, on: boolean, title: string)}
+  <span class="act" class:live={on && db !== undefined && db >= 1} {title}>
+    {#if on && db !== undefined}
+      <i style:width="{Math.min(100, (db / 24) * 100)}%"></i>
+      <b>{db >= 1 ? `−${Math.round(db)} dB` : "—"}</b>
+    {/if}
+  </span>
+{/snippet}
+
 {#snippet toggle(on: boolean, label: string, onchange: (on: boolean) => void)}
   <input
     type="checkbox"
@@ -172,7 +220,7 @@
         kind="sound"
         bands={settings.bands}
         on={settings.eq}
-        spectrum={null}
+        spectrum={meters?.spectrum ?? null}
         presets={mixer.data?.soundPresets ?? []}
         onchange={(patch) => update(patch)}
         onback={() => (eqOpen = false)}
@@ -221,6 +269,27 @@
         <span class="hint">Todo lo que suena por esta salida pasa por aquí.</span>
       </div>
 
+      <div class="levels">
+        {#if meters}
+          {#each [{ name: "Entrada", db: meters.inputDb }, { name: "Salida", db: meters.outputDb }] as l (l.name)}
+            <span class="level-name">{l.name}</span>
+            <span
+              class="meter"
+              role="meter"
+              aria-label="Nivel de {l.name.toLowerCase()}"
+              aria-valuemin={-60}
+              aria-valuemax={0}
+              aria-valuenow={Math.round(l.db)}
+            >
+              <i style:width="{levelPct(l.db)}%"></i>
+            </span>
+            <span class="level-db">{l.db <= -99 ? "—" : dbText(Math.round(l.db))}</span>
+          {/each}
+        {:else}
+          <span class="hint">Los medidores aparecen cuando algo suena por esta salida.</span>
+        {/if}
+      </div>
+
       {#if loadError}
         <p class="status">No se pudieron leer los ajustes: {loadError}</p>
       {:else if !settings}
@@ -265,6 +334,7 @@
                   onchange={(v) => update({ levelAmount: v })}
                 />
                 <span class="value">{levelText(s.levelAmount)}</span>
+                {@render act(meters?.levelDb, s.level, "Cuánto está bajando lo fuerte ahora")}
               </div>
             </div>
           </section>
@@ -285,6 +355,7 @@
                   onchange={(v) => update({ boostPct: v })}
                 />
                 <span class="value" title={boostDb(s.boostPct)}>{s.boostPct} %</span>
+                <span class="act"></span>
               </div>
             </div>
           </section>
@@ -304,6 +375,7 @@
                   onchange={(v) => update({ protectDb: -v })}
                 />
                 <span class="value">−{s.protectDb} dB</span>
+                {@render act(meters?.limiterDb, s.protect, "Cuánto está bajando para no pasar del tope")}
               </div>
             </div>
           </section>
@@ -314,7 +386,12 @@
               <span class="lock"><Icon name="lock" size={15} /></span>
               <div class="name">Limitador<small>Nunca distorsiona</small></div>
               <div class="controls">
-                <span class="hint">Siempre activo al final, aunque subas el volumen o los graves.</span>
+                <span class="hint">Al final: actúa si algo sube el nivel o con la protección de oídos.</span>
+                {#if meters}
+                  <span class="state" class:idle={meters.limiterDb < 0.5}>
+                    {meters.limiterDb >= 0.5 ? "Actuando" : "En espera"}
+                  </span>
+                {/if}
               </div>
             </div>
           </section>
@@ -472,6 +549,86 @@
 
   .status {
     margin: var(--space-4) 18px;
+    color: var(--text-secondary);
+  }
+
+  .levels {
+    display: grid;
+    grid-template-columns: auto 1fr 56px auto 1fr 56px;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 6px 18px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+
+  .levels > .hint {
+    grid-column: 1 / -1;
+  }
+
+  .level-name {
+    color: var(--text-secondary);
+  }
+
+  .meter {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--overlay-2);
+    overflow: hidden;
+  }
+
+  .meter i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 3px;
+    background: linear-gradient(90deg, var(--meter) 70%, var(--meter-mid) 88%, var(--meter-high));
+    transition: width 60ms linear;
+  }
+
+  .level-db {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .act {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 70px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--text-faint);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .act i {
+    position: absolute;
+    inset: 6px auto 6px 0;
+    max-width: 30px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--meter) 70%, transparent);
+    transition: width 60ms linear;
+  }
+
+  .act b {
+    font-weight: 500;
+  }
+
+  .act.live {
+    color: var(--text);
+  }
+
+  .state {
+    margin-left: auto;
+    color: color-mix(in srgb, var(--meter) var(--accent-text-mix), #000);
+    font-size: 11px;
+  }
+
+  .state.idle {
     color: var(--text-secondary);
   }
 

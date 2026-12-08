@@ -176,6 +176,19 @@ pub fn set_settings(endpoint_id: &str, new: &SoundSettingsView) -> Result<(), St
     failed.map_or(Ok(()), Err)
 }
 
+/// Las medidas de ahora de la salida (mientras el panel está abierto);
+/// `None` mientras no lleguen (el efecto aún no vio el aviso o no suena
+/// nada). Se apagan con `voz::stop_meters`.
+pub fn meters(endpoint_id: &str) -> Result<Option<crate::voz::MetersView>, String> {
+    let key = ids::output_key(endpoint_id).ok_or("salida inválida")?;
+    let share = ids::sound_share_name(endpoint_id).ok_or("salida inválida")?;
+    crate::voz::watch_meters(endpoint_id, &key, &share, || {
+        installed(endpoint_id)
+            .then_some(())
+            .ok_or_else(|| "Mejorar sonido no está instalado en esta salida".to_string())
+    })
+}
+
 /// Argumentos del ayudante para instalar en esa salida. Solo un GUID
 /// validado llega a la línea de órdenes.
 pub fn install_args(endpoint_id: &str) -> Option<String> {

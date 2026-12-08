@@ -49,6 +49,8 @@
     "allow-delete-voz-preset",
     "allow-get-devices-overview",
     "allow-get-sound-settings",
+    "allow-get-sound-meters",
+    "allow-stop-sound-meters",
     "allow-set-sound-settings",
     "allow-install-sound",
     "allow-remove-sound",

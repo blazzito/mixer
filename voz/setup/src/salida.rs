@@ -56,13 +56,7 @@ fn backup_path(guid: &str) -> String {
 }
 
 fn is_ours(fx: &Key, slot: &str) -> bool {
-    match fx.get_string(slot) {
-        Ok(v) => v.eq_ignore_ascii_case(ids::SOUND_CLSID),
-        // La lista compuesta es multi-cadena.
-        Err(_) => fx.get_multi_string(slot).is_ok_and(|list| {
-            !list.is_empty() && list.iter().all(|v| v.eq_ignore_ascii_case(ids::SOUND_CLSID))
-        }),
-    }
+    super::holds_only(fx, slot, ids::SOUND_CLSID)
 }
 
 /// Salidas con respaldo (= con el efecto puesto).

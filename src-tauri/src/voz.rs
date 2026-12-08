@@ -553,8 +553,14 @@ impl From<&voz_dsp::Meters> for MetersView {
     }
 }
 
+/// Lo que se está mirando: un micrófono (Mejorar voz) o una salida
+/// (Mejorar sonido). Solo uno a la vez: un panel abierto.
 struct Watch {
-    mic: String,
+    endpoint: String,
+    /// Clave de sus ajustes, donde va `Mirando`.
+    key: String,
+    /// Nombre de la memoria compartida de sus medidas.
+    share: String,
     view: Option<crate::audio::voz_meters::MeterView>,
     tried: Instant,
     told: Instant,
@@ -572,12 +578,11 @@ const RETRY_OPEN: Duration = Duration::from_millis(500);
 const STALE: Duration = Duration::from_millis(800);
 
 /// Le dice al efecto que Mixer mira (o que dejó de mirar, con 0).
-fn tell(endpoint_id: &str, at: u64) -> Result<(), String> {
-    let path = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
+fn tell(key: &str, at: u64) -> Result<(), String> {
     LOCAL_MACHINE
         .options()
         .access(KEY_SET_VALUE)
-        .open(path)
+        .open(key)
         .and_then(|key| key.set_u64(ids::WATCHING_VALUE, at))
         .map_err(|e| format!("no se pudo pedir los medidores: {e}"))
 }
@@ -585,18 +590,36 @@ fn tell(endpoint_id: &str, at: u64) -> Result<(), String> {
 /// Las medidas de ahora del micrófono `endpoint_id`; `None` mientras no
 /// lleguen (el efecto aún no vio el aviso, o nadie está usando el micro).
 pub fn meters(endpoint_id: &str) -> Result<Option<MetersView>, String> {
+    let key = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
+    let share = ids::share_name(endpoint_id).ok_or("micrófono inválido")?;
+    watch_meters(endpoint_id, &key, &share, || {
+        installed(endpoint_id)
+            .then_some(())
+            .ok_or_else(|| "Mejorar voz no está instalado en este micrófono".to_string())
+    })
+}
+
+/// Pide y lee las medidas del efecto de `endpoint_id` (`key`: sus ajustes,
+/// `share`: su memoria). `check` dice si el efecto está puesto; se mira al
+/// empezar a mirar ese dispositivo.
+pub(crate) fn watch_meters(
+    endpoint_id: &str,
+    key: &str,
+    share: &str,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<MetersView>, String> {
     let now = Instant::now();
     let mut guard = WATCH.lock().map_err(|_| "medidores ocupados".to_string())?;
-    if guard.as_ref().is_none_or(|w| w.mic != endpoint_id) {
+    if guard.as_ref().is_none_or(|w| w.endpoint != endpoint_id) {
         if let Some(old) = guard.take() {
-            let _ = tell(&old.mic, 0);
+            let _ = tell(&old.key, 0);
         }
-        if !installed(endpoint_id) {
-            return Err("Mejorar voz no está instalado en este micrófono".into());
-        }
-        tell(endpoint_id, ids::now_secs())?;
+        check()?;
+        tell(key, ids::now_secs())?;
         *guard = Some(Watch {
-            mic: endpoint_id.to_string(),
+            endpoint: endpoint_id.to_string(),
+            key: key.to_string(),
+            share: share.to_string(),
             view: None,
             tried: now.checked_sub(RETRY_OPEN).unwrap_or(now),
             told: now,
@@ -609,12 +632,11 @@ pub fn meters(endpoint_id: &str) -> Result<Option<MetersView>, String> {
     };
     if now.duration_since(watch.told) >= TELL_EVERY {
         watch.told = now;
-        tell(endpoint_id, ids::now_secs())?;
+        tell(&watch.key, ids::now_secs())?;
     }
     if watch.view.is_none() && now.duration_since(watch.tried) >= RETRY_OPEN {
         watch.tried = now;
-        watch.view = ids::share_name(endpoint_id)
-            .and_then(|name| crate::audio::voz_meters::MeterView::open(&name));
+        watch.view = crate::audio::voz_meters::MeterView::open(&watch.share);
     }
     let Some((serial, m)) = watch.view.as_ref().and_then(|v| v.read()) else {
         return Ok(None);
@@ -633,7 +655,7 @@ pub fn meters(endpoint_id: &str) -> Result<Option<MetersView>, String> {
 pub fn stop_meters() {
     let old = WATCH.lock().ok().and_then(|mut g| g.take());
     if let Some(old) = old {
-        let _ = tell(&old.mic, 0);
+        let _ = tell(&old.key, 0);
     }
 }
 

@@ -364,7 +364,14 @@ impl Chain {
                 if let Some(settings) = live.changed(seen) {
                     output.apply(&settings);
                 }
+                let watching = live.watching();
+                if watching != output.is_metering() {
+                    output.set_metering(watching);
+                }
                 output.process(buffer);
+                if let Some(meters) = output.meters() {
+                    live.publish(&meters);
+                }
             }
         }
     }
