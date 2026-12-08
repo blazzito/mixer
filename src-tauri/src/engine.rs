@@ -839,10 +839,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
         let save = self
             .dirty_since
             .map(|t| SAVE_DELAY.saturating_sub(t.elapsed()));
-        match (levels, save) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        // Con la ventana oculta, la bandeja sigue mostrando si alguna app usa
+        // el micrófono: se mira cada `LIVENESS_INTERVAL`.
+        let mic = (!self.levels_enabled && self.mic.is_some())
+            .then(|| LIVENESS_INTERVAL.saturating_sub(self.last_liveness.elapsed()));
+        [levels, save, mic].into_iter().flatten().min()
     }
 
     fn tick(&mut self) {
@@ -875,6 +876,15 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     .and_then(|id| self.open_master(id));
                 self.emit_master();
             }
+            if self.refresh_mic_apps() {
+                self.emit_mic();
+            }
+        } else if !self.levels_enabled
+            && self.mic.is_some()
+            && self.last_liveness.elapsed() >= LIVENESS_INTERVAL
+        {
+            // Oculta: solo las sesiones del micrófono, para la bandeja.
+            self.last_liveness = Instant::now();
             if self.refresh_mic_apps() {
                 self.emit_mic();
             }

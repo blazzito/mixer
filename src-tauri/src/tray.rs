@@ -4,6 +4,8 @@
 //! minimizado · Configuración… · Buscar actualizaciones… · Restablecer audio de Windows… ·
 //! Salir. Clic izquierdo en el
 //! ícono abre la ventana. Con el Maestro en silencio el ícono sale tachado.
+//! Abajo a la derecha lleva una insignia del micrófono: verde mientras otra
+//! app lo usa, roja y tachada si está silenciado.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,19 +31,67 @@ pub const AUTOSTART_ARG: &str = "--autostart";
 
 const MAIN_WINDOW: &str = "main";
 
+/// Insignia del micrófono en el ícono de la bandeja.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicBadge {
+    /// Sin micrófono, o sin silenciar y sin que ninguna app lo use.
+    #[default]
+    None,
+    /// Alguna app (no Mixer) lo está usando y no está silenciado.
+    InUse,
+    /// Silenciado (se use o no).
+    Muted,
+}
+
+impl MicBadge {
+    /// Desde el estado del micrófono que el motor manda a la ventana.
+    pub fn from_mic(payload: &serde_json::Value) -> Self {
+        if payload["defaultDeviceId"].is_null() {
+            Self::None
+        } else if payload["muted"].as_bool().unwrap_or(false) {
+            Self::Muted
+        } else if payload["apps"].as_array().is_some_and(|a| !a.is_empty()) {
+            Self::InUse
+        } else {
+            Self::None
+        }
+    }
+}
+
+/// Lo que muestra el ícono ahora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Shown {
+    master_muted: bool,
+    mic: MicBadge,
+}
+
+impl Shown {
+    fn tooltip(self) -> String {
+        let mut text = String::from("Mixer");
+        if self.master_muted {
+            text.push_str(" · Maestro silenciado");
+        }
+        match self.mic {
+            MicBadge::None => {}
+            MicBadge::InUse => text.push_str(" · micrófono en uso"),
+            MicBadge::Muted => text.push_str(" · micrófono silenciado"),
+        }
+        text
+    }
+}
+
 /// Lo que hay que actualizar de la bandeja cuando cambia el estado.
 pub struct Tray {
     icon: TrayIcon<Wry>,
     normal: Image<'static>,
-    muted: Image<'static>,
     mute_item: CheckMenuItem<Wry>,
     autostart_item: CheckMenuItem<Wry>,
     minimized_item: CheckMenuItem<Wry>,
     /// Ajustes vigentes (copia de los del motor, para comparar al cambiarlos).
     settings: Mutex<Settings>,
-    /// Último silencio mostrado: el Maestro avisa en cada cambio de volumen
-    /// y la bandeja solo se toca cuando cambia esto.
-    shown_muted: AtomicBool,
+    /// Lo mostrado: el Maestro y el micrófono avisan en cada cambio y la
+    /// bandeja solo se toca cuando cambia esto.
+    shown: Mutex<Shown>,
 }
 
 impl Tray {
@@ -72,19 +122,52 @@ impl Tray {
         let _ = self.icon.set_visible(visible);
     }
 
-    /// Se llama desde el hilo del motor: no espera al hilo principal (la
-    /// bandeja se actualiza allí cuando pueda).
+    /// Silencio del Maestro. Se llama desde el hilo del motor: no espera al
+    /// hilo principal (la bandeja se actualiza allí cuando pueda).
     pub fn set_muted(&self, muted: bool) {
-        if self.shown_muted.swap(muted, Ordering::Relaxed) == muted {
-            return;
-        }
-        let image = if muted { &self.muted } else { &self.normal }.clone();
+        self.update(|s| s.master_muted = muted);
+    }
+
+    /// Insignia del micrófono (en uso, silenciado o ninguna).
+    pub fn set_mic(&self, badge: MicBadge) {
+        self.update(|s| s.mic = badge);
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Shown)) {
+        let shown = {
+            let mut guard = match self.shown.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let before = *guard;
+            change(&mut guard);
+            if *guard == before {
+                return;
+            }
+            *guard
+        };
+        let image = tray_image(&self.normal, shown);
         let (icon, item) = (self.icon.clone(), self.mute_item.clone());
         let _ = self.icon.app_handle().run_on_main_thread(move || {
             let _ = icon.set_icon(Some(image));
-            let _ = icon.set_tooltip(Some(if muted { "Mixer (silenciado)" } else { "Mixer" }));
-            let _ = item.set_checked(muted);
+            let _ = icon.set_tooltip(Some(shown.tooltip()));
+            let _ = item.set_checked(shown.master_muted);
         });
+    }
+}
+
+/// El ícono para un estado: tachado si el Maestro está silenciado y con la
+/// insignia del micrófono abajo a la derecha.
+fn tray_image(normal: &Image<'_>, shown: Shown) -> Image<'static> {
+    let base = if shown.master_muted {
+        crossed_out(normal)
+    } else {
+        normal.clone().to_owned()
+    };
+    match shown.mic {
+        MicBadge::None => base,
+        MicBadge::InUse => with_mic_badge(&base, false),
+        MicBadge::Muted => with_mic_badge(&base, true),
     }
 }
 
@@ -93,7 +176,10 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         .default_window_icon()
         .map(|icon| icon.clone().to_owned())
         .ok_or_else(|| tauri::Error::AssetNotFound("ícono de la app".into()))?;
-    let crossed = crossed_out(&normal);
+    let initial = Shown {
+        master_muted: muted,
+        mic: MicBadge::None,
+    };
 
     let mute_item =
         CheckMenuItem::with_id(app, "mute", "Silenciar Maestro", true, muted, None::<&str>)?;
@@ -149,12 +235,8 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         minimized_item.clone(),
     );
     let icon = TrayIconBuilder::with_id("main")
-        .icon(if muted {
-            crossed.clone()
-        } else {
-            normal.clone()
-        })
-        .tooltip(if muted { "Mixer (silenciado)" } else { "Mixer" })
+        .icon(tray_image(&normal, initial))
+        .tooltip(initial.tooltip())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -220,12 +302,11 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
     Ok(Tray {
         icon,
         normal,
-        muted: crossed,
         mute_item,
         autostart_item,
         minimized_item,
         settings: Mutex::new(settings.clone()),
-        shown_muted: AtomicBool::new(muted),
+        shown: Mutex::new(initial),
     })
 }
 
@@ -459,4 +540,131 @@ fn crossed_out(icon: &Image<'_>) -> Image<'static> {
         }
     }
     Image::new_owned(rgba, width, height)
+}
+
+// --- Insignia del micrófono -------------------------------------------------------
+
+const BADGE_GREEN: [f32; 3] = [52.0, 199.0, 120.0];
+const BADGE_RED: [f32; 3] = [229.0, 72.0, 77.0];
+const BADGE_RING: [f32; 3] = [17.0, 19.0, 22.0];
+const BADGE_WHITE: [f32; 3] = [255.0, 255.0, 255.0];
+
+/// Copia del ícono con un círculo abajo a la derecha y un micrófono blanco:
+/// verde en uso, rojo y tachado si está silenciado. Formas por distancia
+/// con medio píxel de suavizado, para que se lea bien también a 16 px.
+fn with_mic_badge(icon: &Image<'_>, muted: bool) -> Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let mut rgba = icon.rgba().to_vec();
+    let size = width.min(height) as f32;
+    let r = size * 0.27;
+    let (cx, cy) = (width as f32 - r - size * 0.016, height as f32 - r - size * 0.016);
+    let ring = r * 0.22;
+    let fill = if muted { BADGE_RED } else { BADGE_GREEN };
+    // El micrófono: cápsula, arco abajo y pie.
+    let g = r * 0.8;
+    let (w, h) = (g * 0.55, g * 0.95);
+    let gy = cy + r * 0.05;
+    let capsule = ((cx, gy - h * 0.75 + w / 2.0), (cx, gy + h * 0.15 - w / 2.0), w / 2.0);
+    let arc_center = (cx, gy - h * 0.05);
+    let arc_radius = g * 0.62;
+    let stroke = (g * 0.14).max(1.0);
+    let stem = ((cx, gy + h * 0.45), (cx, gy + h * 0.68));
+    let slash = ((cx - r * 0.62, cy - r * 0.62), (cx + r * 0.62, cy + r * 0.62));
+
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let p = ((i as u32 % width) as f32 + 0.5, (i as u32 / width) as f32 + 0.5);
+        let center = distance(p, (cx, cy));
+        if center > r + ring + 1.0 {
+            continue;
+        }
+        blend(pixel, BADGE_RING, coverage(center - (r + ring)));
+        blend(pixel, fill, coverage(center - r));
+        let mic = [
+            segment_distance(p, capsule.0, capsule.1) - capsule.2,
+            // Solo la mitad de abajo del arco (la "U" que sostiene la cápsula).
+            if p.1 >= arc_center.1 + arc_radius * 0.34 {
+                (distance(p, arc_center) - arc_radius).abs() - stroke / 2.0
+            } else {
+                f32::MAX
+            },
+            segment_distance(p, stem.0, stem.1) - stroke / 2.0,
+        ]
+        .into_iter()
+        .fold(f32::MAX, f32::min);
+        blend(pixel, BADGE_WHITE, coverage(mic));
+        if muted {
+            let line = segment_distance(p, slash.0, slash.1) - r * 0.1;
+            // Borde rojo alrededor de la raya para separarla del micrófono.
+            blend(pixel, fill, coverage(line - r * 0.12));
+            blend(pixel, BADGE_WHITE, coverage(line));
+        }
+    }
+    Image::new_owned(rgba, width, height)
+}
+
+fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// Distancia de `p` al segmento `a`-`b`.
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(p, (a.0 + t * dx, a.1 + t * dy))
+}
+
+/// Cuánto cubre una forma el píxel, según su distancia firmada (negativa = dentro).
+fn coverage(signed: f32) -> f32 {
+    (0.5 - signed).clamp(0.0, 1.0)
+}
+
+/// Pinta `color` opaco encima del píxel con esa cobertura.
+fn blend(pixel: &mut [u8; 4], color: [f32; 3], amount: f32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let alpha = f32::from(pixel[3]) / 255.0;
+    for (channel, target) in pixel.iter_mut().take(3).zip(color) {
+        // Sobre transparente, el color del fondo no cuenta.
+        let under = f32::from(*channel) * alpha;
+        let mixed = target * amount + under * (1.0 - amount);
+        let out_alpha = amount + alpha * (1.0 - amount);
+        *channel = (mixed / out_alpha.max(f32::EPSILON)).round().clamp(0.0, 255.0) as u8;
+    }
+    let out_alpha = amount + alpha * (1.0 - amount);
+    pixel[3] = (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insignia_del_micro_segun_su_estado() {
+        let base = serde_json::json!({"defaultDeviceId": "x", "muted": false, "apps": []});
+        assert_eq!(MicBadge::from_mic(&base), MicBadge::None);
+        let used = serde_json::json!({"defaultDeviceId": "x", "muted": false, "apps": [{"exe": "discord.exe"}]});
+        assert_eq!(MicBadge::from_mic(&used), MicBadge::InUse);
+        let muted = serde_json::json!({"defaultDeviceId": "x", "muted": true, "apps": [{"exe": "discord.exe"}]});
+        assert_eq!(MicBadge::from_mic(&muted), MicBadge::Muted);
+        let none = serde_json::json!({"defaultDeviceId": null, "muted": true, "apps": []});
+        assert_eq!(MicBadge::from_mic(&none), MicBadge::None);
+    }
+
+    #[test]
+    fn la_insignia_pinta_solo_la_esquina() {
+        let icon = Image::new_owned(vec![0; 32 * 32 * 4], 32, 32);
+        let badge = with_mic_badge(&icon, true);
+        let px = |x: u32, y: u32| {
+            let i = ((y * 32 + x) * 4) as usize;
+            badge.rgba()[i..i + 4].to_vec()
+        };
+        assert_eq!(px(2, 2), vec![0, 0, 0, 0], "la esquina de arriba queda igual");
+        assert!(px(31, 20)[3] > 0 || px(25, 25)[3] > 0, "abajo a la derecha hay insignia");
+    }
 }

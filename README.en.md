@@ -24,7 +24,7 @@ The interface is in Spanish.
 - **Disconnected devices stay visible**: Mixer remembers the outputs and microphones it has seen. When one is unplugged it stays in the list in yellow with a warning (a channel can pick it and will play on it when it returns); its X forgets it.
 - **Drag apps** that are playing audio from one channel to another (or back to "Sin asignar", unassigned). Mixer remembers each app's channel by its executable.
 - **Level meters** per channel, for the Master and for the microphone (only while the window is visible).
-- **Tray icon** with: Open Mixer, Quick mixer, Mute Master, Start with Windows, Start minimized, Settings..., Check for updates..., Reset Windows audio... and Quit.
+- **Tray icon** that shows the microphone: a green badge while another app uses it and a red crossed-out one when it is muted (with the Master muted, the icon is crossed out). Its menu has: Open Mixer, Quick mixer, Mute Master, Start with Windows, Start minimized, Settings..., Check for updates..., Reset Windows audio... and Quit.
 - **Closing the window hides it** to the tray; Mixer keeps working. To exit completely: Quit in the tray menu.
 - **Dark and light theme**.
 - **Signed updates**, only when you choose "Buscar actualizaciones..." (Check for updates). There are no automatic checks.

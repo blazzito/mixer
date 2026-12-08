@@ -32,7 +32,8 @@ use crate::tray::Tray;
 /// Evento para la ventana: cambió el estado maximizado.
 const WINDOW_MAXIMIZED: &str = "window-maximized";
 
-/// Manda los eventos del motor a la ventana (y el silencio del Maestro a la bandeja).
+/// Manda los eventos del motor a la ventana (y a la bandeja el silencio del
+/// Maestro y el estado del micrófono).
 struct TauriUi(tauri::AppHandle);
 
 impl UiSink for TauriUi {
@@ -41,6 +42,11 @@ impl UiSink for TauriUi {
             && let Some(tray) = self.0.try_state::<Tray>()
         {
             tray.set_muted(payload["muted"].as_bool().unwrap_or(false));
+        }
+        if event == events::MIC_CHANGED
+            && let Some(tray) = self.0.try_state::<Tray>()
+        {
+            tray.set_mic(tray::MicBadge::from_mic(&payload));
         }
         let _ = self.0.emit(event, payload);
     }
@@ -174,6 +180,7 @@ pub fn run() -> Result<(), String> {
             // El silencio pudo cambiar (dial, tecla) mientras se creaba la
             // bandeja, y ese aviso no la encontró: se vuelve a mandar.
             app.state::<EngineHandle>().post(Request::EmitMaster);
+            app.state::<EngineHandle>().post(Request::EmitMic);
             tray::apply_theme(handle, settings.theme);
 
             let window_state = app
