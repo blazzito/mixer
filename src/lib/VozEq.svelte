@@ -101,9 +101,9 @@
       case "peak":
         if (b.hz < 60) return "Subgraves";
         if (b.hz < 250) return "Graves";
-        if (b.hz < 500) return "Medios graves";
+        if (b.hz < 500) return "Cuerpo";
         if (b.hz < 2000) return "Medios";
-        if (b.hz < 4000) return "Medios agudos";
+        if (b.hz < 4000) return "Definición";
         if (b.hz < 6000) return "Presencia";
         if (b.hz < 12000) return "Brillo";
         return "Aire";
