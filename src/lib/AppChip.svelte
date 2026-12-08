@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tr } from "./i18n.svelte";
   import type { AppInfo } from "./api";
   import { drag } from "./drag.svelte";
   import Icon from "./Icon.svelte";
@@ -21,7 +22,7 @@
   class:lifted
   style:--color={color}
   role="listitem"
-  title="{app.name} ({app.exe}){app.running ? '' : ' · cerrada'}"
+  title="{app.name} ({app.exe}){app.running ? '' : tr(' · cerrada', ' · closed')}"
   onpointerdown={(e) => drag.press(e, app, color, zone)}
   in:drag.land={app.exe}
 >

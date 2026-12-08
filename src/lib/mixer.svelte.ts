@@ -3,6 +3,7 @@
 // al momento (optimista) y luego se manda a Rust. Si Rust rechaza el cambio,
 // se muestra el error y se vuelve a pedir el estado completo.
 
+import { setLanguage, tr } from "./i18n.svelte";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
 import {
@@ -128,6 +129,10 @@ class Mixer {
         }),
         events.onSettings((settings) => {
           if (this.data) this.data.settings = settings;
+        }),
+        events.onLanguage((code) => {
+          setLanguage(code);
+          if (this.data) this.data.language = code === "en" ? "en" : "es";
         }),
         events.onOpenSettings(() => {
           this.settingsOpen = true;
@@ -482,8 +487,9 @@ class Mixer {
   async createChannel(): Promise<string | null> {
     const channels = this.data?.channels ?? [];
     const names = new Set(channels.map((c) => c.name.toLowerCase()));
+    const base = tr("Canal", "Channel");
     let n = channels.length + 1;
-    while (names.has(`canal ${n}`)) n++;
+    while (names.has(`${base.toLowerCase()} ${n}`)) n++;
     const color =
       PALETTE.find((c) => !channels.some((ch) => ch.color === c)) ?? PALETTE[0];
     const icon =
@@ -494,7 +500,7 @@ class Mixer {
     try {
       // Se añade dentro de la cola: un reordenamiento posterior ya lo incluye.
       return await this.#serial(async () => {
-        const created = await api.createChannel(`Canal ${n}`, icon, color);
+        const created = await api.createChannel(`${base} ${n}`, icon, color);
         if (!this.#channel(created.id)) {
           this.data?.channels.push({ ...created, connected: true });
         }
@@ -688,6 +694,7 @@ class Mixer {
     data.warnings = data.warnings.filter((w) => !this.#dismissed.has(w));
     data.apps = this.#withPendingAssigns(data.apps);
     this.#noteHeard(data.apps);
+    setLanguage(data.language);
     this.data = data;
   }
 

@@ -13,6 +13,7 @@
   import { api, type SoundSettings, type VozMeters } from "./api";
   import { curveDb, logFreqs } from "./eqmath";
   import { presetName, SOUND_PRESETS } from "./eqpresets";
+  import { locale, tr } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
   import VozEq from "./VozEq.svelte";
@@ -82,7 +83,7 @@
 
   function dbText(db: number): string {
     const sign = db > 0 ? "+" : db < 0 ? "−" : "";
-    return `${sign}${Math.abs(db).toLocaleString("es", { maximumFractionDigits: 1 })} dB`;
+    return `${sign}${Math.abs(db).toLocaleString(locale(), { maximumFractionDigits: 1 })} dB`;
   }
 
   function close(removed = false): void {
@@ -149,13 +150,13 @@
   // --- Textos ---------------------------------------------------------------
 
   function levelText(amount: number): string {
-    return amount < 34 ? "Suave" : amount < 67 ? "Media" : "Fuerte";
+    return amount < 34 ? tr("Suave", "Gentle") : amount < 67 ? tr("Media", "Medium") : tr("Fuerte", "Strong");
   }
 
   /** Cuánto sube "Subir volumen", en dB, para el título. */
   function boostDb(pct: number): string {
     const db = 20 * Math.log10(pct / 100);
-    return `+${db.toLocaleString("es", { maximumFractionDigits: 1 })} dB`;
+    return `+${db.toLocaleString(locale(), { maximumFractionDigits: 1 })} dB`;
   }
 
   // Curva pequeña del ecualizador (120 × 36).
@@ -227,15 +228,15 @@
       />
     {:else}
       <header>
-        <h2 id="voz-panel-title">Mejorar sonido</h2>
+        <h2 id="voz-panel-title">{tr("Mejorar sonido", "Enhance sound")}</h2>
         <span class="device">{deviceName}</span>
         {#if settings}
           <label class="active" class:on={settings.enabled}>
-            {settings.enabled ? "Activo" : "Apagado"}
-            {@render toggle(settings.enabled, "Mejorar sonido", (on) => update({ enabled: on }))}
+            {settings.enabled ? tr("Activo", "On") : tr("Apagado", "Off")}
+            {@render toggle(settings.enabled, tr("Mejorar sonido", "Enhance sound"), (on) => update({ enabled: on }))}
           </label>
         {/if}
-        <button type="button" class="close" aria-label="Cerrar" onclick={() => close()}>
+        <button type="button" class="close" aria-label={tr("Cerrar", "Close")} onclick={() => close()}>
           <Icon name="close" size={16} />
         </button>
       </header>
@@ -246,7 +247,7 @@
           class="tool"
           class:on={comparing}
           disabled={!settings || (!settings.enabled && !comparing)}
-          title="Mantén pulsado para oír el sonido sin la mejora"
+          title={tr("Mantén pulsado para oír el sonido sin la mejora", "Hold to hear the sound without the enhancement")}
           onpointerdown={(e) => {
             if (e.button === 0) compareStart();
           }}
@@ -264,19 +265,19 @@
           }}
           onblur={compareEnd}
         >
-          {comparing ? "Sin mejora…" : "Mantener para comparar"}
+          {comparing ? tr("Sin mejora…", "Without enhancement…") : tr("Mantener para comparar", "Hold to compare")}
         </button>
-        <span class="hint">Todo lo que suena por esta salida pasa por aquí.</span>
+        <span class="hint">{tr("Todo lo que suena por esta salida pasa por aquí.", "Everything playing through this output goes through here.")}</span>
       </div>
 
       <div class="levels">
         {#if meters}
-          {#each [{ name: "Entrada", db: meters.inputDb }, { name: "Salida", db: meters.outputDb }] as l (l.name)}
+          {#each [{ name: tr("Entrada", "Input"), db: meters.inputDb }, { name: tr("Salida", "Output"), db: meters.outputDb }] as l (l.name)}
             <span class="level-name">{l.name}</span>
             <span
               class="meter"
               role="meter"
-              aria-label="Nivel de {l.name.toLowerCase()}"
+              aria-label={tr(`Nivel de ${l.name.toLowerCase()}`, `${l.name} level`)}
               aria-valuemin={-60}
               aria-valuemax={0}
               aria-valuenow={Math.round(l.db)}
@@ -286,33 +287,33 @@
             <span class="level-db">{l.db <= -99 ? "—" : dbText(Math.round(l.db))}</span>
           {/each}
         {:else}
-          <span class="hint">Los medidores aparecen cuando algo suena por esta salida.</span>
+          <span class="hint">{tr("Los medidores aparecen cuando algo suena por esta salida.", "The meters show up when something plays through this output.")}</span>
         {/if}
       </div>
 
       {#if loadError}
-        <p class="status">No se pudieron leer los ajustes: {loadError}</p>
+        <p class="status">{tr("No se pudieron leer los ajustes:", "Couldn't read the settings:")} {loadError}</p>
       {:else if !settings}
-        <p class="status">Cargando…</p>
+        <p class="status">{tr("Cargando…", "Loading…")}</p>
       {:else}
         {@const s = settings}
         <div class="list" class:dim={!s.enabled}>
           <!-- Ecualizador -->
           <section class="card" class:off={!s.eq}>
             <div class="row">
-              {@render toggle(s.eq, "Ecualizador", (on) => update({ eq: on }))}
-              <div class="name">Ecualizador<small>8 bandas</small></div>
+              {@render toggle(s.eq, tr("Ecualizador", "Equalizer"), (on) => update({ eq: on }))}
+              <div class="name">{tr("Ecualizador", "Equalizer")}<small>{tr("8 bandas", "8 bands")}</small></div>
               <div class="controls">
-                <button type="button" class="open-eq" title="Abrir el ecualizador" onclick={() => (eqOpen = true)}>
+                <button type="button" class="open-eq" title={tr("Abrir el ecualizador", "Open the equalizer")} onclick={() => (eqOpen = true)}>
                   <svg class="mini-eq" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true">
                     <line x1="0" y1="18" x2="120" y2="18" />
                     <path d={curve} />
                   </svg>
                   <span class="eq-text">
                     <span class="current">
-                      {presetName(s.bands, mixer.data?.soundPresets, SOUND_PRESETS) ?? "Personalizado"}
+                      {presetName(s.bands, mixer.data?.soundPresets, SOUND_PRESETS) ?? tr("Personalizado", "Custom")}
                     </span>
-                    Abrir ecualizador
+                    {tr("Abrir ecualizador", "Open equalizer")}
                   </span>
                 </button>
               </div>
@@ -322,19 +323,21 @@
           <!-- Nivelar volumen -->
           <section class="card" class:off={!s.level}>
             <div class="row">
-              {@render toggle(s.level, "Nivelar volumen", (on) => update({ level: on }))}
-              <div class="name">Nivelar volumen<small>Modo noche: lo fuerte baja, lo bajito sube</small></div>
+              {@render toggle(s.level, tr("Nivelar volumen", "Level volume"), (on) => update({ level: on }))}
+              <div class="name">
+                {tr("Nivelar volumen", "Level volume")}<small>{tr("Modo noche: lo fuerte baja, lo bajito sube", "Night mode: loud goes down, quiet goes up")}</small>
+              </div>
               <div class="controls">
                 <VozRange
                   value={s.levelAmount}
                   min={0}
                   max={100}
-                  label="Fuerza de Nivelar volumen"
+                  label={tr("Fuerza de Nivelar volumen", "Volume leveling strength")}
                   valueText={levelText(s.levelAmount)}
                   onchange={(v) => update({ levelAmount: v })}
                 />
                 <span class="value">{levelText(s.levelAmount)}</span>
-                {@render act(meters?.levelDb, s.level, "Cuánto está bajando lo fuerte ahora")}
+                {@render act(meters?.levelDb, s.level, tr("Cuánto está bajando lo fuerte ahora", "How much it is lowering the loud parts now"))}
               </div>
             </div>
           </section>
@@ -342,15 +345,15 @@
           <!-- Subir volumen -->
           <section class="card" class:off={!s.boost}>
             <div class="row">
-              {@render toggle(s.boost, "Subir volumen", (on) => update({ boost: on }))}
-              <div class="name">Subir volumen<small>Para lo que suena muy bajo</small></div>
+              {@render toggle(s.boost, tr("Subir volumen", "Boost volume"), (on) => update({ boost: on }))}
+              <div class="name">{tr("Subir volumen", "Boost volume")}<small>{tr("Para lo que suena muy bajo", "For what plays too quietly")}</small></div>
               <div class="controls">
                 <VozRange
                   value={s.boostPct}
                   min={100}
                   max={300}
                   step={5}
-                  label="Cuánto subir el volumen"
+                  label={tr("Cuánto subir el volumen", "How much to boost the volume")}
                   valueText="{s.boostPct} %"
                   onchange={(v) => update({ boostPct: v })}
                 />
@@ -363,19 +366,21 @@
           <!-- Protección de oídos -->
           <section class="card" class:off={!s.protect}>
             <div class="row">
-              {@render toggle(s.protect, "Protección de oídos", (on) => update({ protect: on }))}
-              <div class="name">Protección de oídos<small>Nada suena más fuerte que el tope</small></div>
+              {@render toggle(s.protect, tr("Protección de oídos", "Ear protection"), (on) => update({ protect: on }))}
+              <div class="name">
+                {tr("Protección de oídos", "Ear protection")}<small>{tr("Nada suena más fuerte que el tope", "Nothing plays louder than the ceiling")}</small>
+              </div>
               <div class="controls">
                 <VozRange
                   value={-s.protectDb}
                   min={-30}
                   max={-1}
-                  label="Tope de la protección de oídos"
+                  label={tr("Tope de la protección de oídos", "Ear protection ceiling")}
                   valueText="−{s.protectDb} dB"
                   onchange={(v) => update({ protectDb: -v })}
                 />
                 <span class="value">−{s.protectDb} dB</span>
-                {@render act(meters?.limiterDb, s.protect, "Cuánto está bajando para no pasar del tope")}
+                {@render act(meters?.limiterDb, s.protect, tr("Cuánto está bajando para no pasar del tope", "How much it is lowering to stay under the ceiling"))}
               </div>
             </div>
           </section>
@@ -384,12 +389,14 @@
           <section class="card">
             <div class="row">
               <span class="lock"><Icon name="lock" size={15} /></span>
-              <div class="name">Limitador<small>Nunca distorsiona</small></div>
+              <div class="name">{tr("Limitador", "Limiter")}<small>{tr("Nunca distorsiona", "Never distorts")}</small></div>
               <div class="controls">
-                <span class="hint">Al final: actúa si algo sube el nivel o con la protección de oídos.</span>
+                <span class="hint">
+                  {tr("Al final: actúa si algo sube el nivel o con la protección de oídos.", "At the end: it acts if something raises the level, or with ear protection.")}
+                </span>
                 {#if meters}
                   <span class="state" class:idle={meters.limiterDb < 0.5}>
-                    {meters.limiterDb >= 0.5 ? "Actuando" : "En espera"}
+                    {meters.limiterDb >= 0.5 ? tr("Actuando", "Working") : tr("En espera", "Idle")}
                   </span>
                 {/if}
               </div>
@@ -399,18 +406,20 @@
       {/if}
 
       <footer>
-        <span class="hint">Si un juego usa la salida en modo exclusivo, ese juego suena sin la mejora.</span>
+        <span class="hint">
+          {tr("Si un juego usa la salida en modo exclusivo, ese juego suena sin la mejora.", "If a game uses the output in exclusive mode, that game plays without the enhancement.")}
+        </span>
         {#if removing}
-          <span class="hint">Quitando…</span>
+          <span class="hint">{tr("Quitando…", "Removing…")}</span>
         {:else if confirmRemove}
           <span class="confirm">
-            ¿Quitar de esta salida?
-            <button type="button" class="tool" onclick={() => (confirmRemove = false)}>No</button>
-            <button type="button" class="tool danger" onclick={remove}>Quitar</button>
+            {tr("¿Quitar de esta salida?", "Remove from this output?")}
+            <button type="button" class="tool" onclick={() => (confirmRemove = false)}>{tr("No", "No")}</button>
+            <button type="button" class="tool danger" onclick={remove}>{tr("Quitar", "Remove")}</button>
           </span>
         {:else}
           <button type="button" class="link danger" onclick={() => (confirmRemove = true)}>
-            Quitar de esta salida…
+            {tr("Quitar de esta salida…", "Remove from this output…")}
           </button>
         {/if}
       </footer>

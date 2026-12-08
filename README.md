@@ -28,6 +28,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Icono en la bandeja** que muestra el micrófono: insignia verde mientras otra app lo usa y roja tachada si está silenciado (con el Maestro silenciado, el icono sale tachado). Su menú tiene: Abrir Mixer, Mezclador rápido, Silenciar Maestro, Iniciar con Windows, Iniciar minimizado, Configuración..., Buscar actualizaciones..., Restablecer audio de Windows... y Salir.
 - **Cerrar la ventana la oculta** en la bandeja; Mixer sigue funcionando. Para cerrarlo del todo: Salir en la bandeja.
 - **Tema oscuro y claro**.
+- **Español e inglés**: por defecto, el idioma de Windows; se cambia en Configuración > General.
 - **Actualizaciones firmadas**, solo cuando eliges "Buscar actualizaciones...". No hay comprobaciones automáticas.
 - **Recuerda todo** (canales, asignaciones, ajustes, tamaño y posición de la ventana) en `config.json`, con copia de seguridad automática.
 - Una sola instancia: abrir Mixer otra vez muestra la ventana existente.

@@ -1,5 +1,6 @@
 <script lang="ts">
   // Una app que está usando un micrófono. Se ilumina mientras le llega voz.
+  import { tr } from "./i18n.svelte";
   import type { MicApp } from "./api";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
@@ -22,8 +23,8 @@
   class:hearing
   style:--color={color}
   role="listitem"
-  aria-label="{app.name}{hearing ? ', recibiendo voz' : ''}"
-  title="{app.name} ({app.exe}){hearing ? ' · recibiendo voz' : ''}"
+  aria-label="{app.name}{hearing ? tr(', recibiendo voz', ', receiving voice') : ''}"
+  title="{app.name} ({app.exe}){hearing ? tr(' · recibiendo voz', ' · receiving voice') : ''}"
 >
   {#if icon}
     <img src={icon} alt="" width="18" height="18" draggable="false" />

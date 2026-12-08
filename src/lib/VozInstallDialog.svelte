@@ -1,6 +1,7 @@
 <script lang="ts">
   // Confirmación antes de instalar "Mejorar voz" en el micrófono: Windows
   // pedirá permiso de administrador y el audio se reiniciará unos segundos.
+  import { tr } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
 
@@ -40,37 +41,43 @@
   <div class="card">
     <header>
       <span class="badge"><Icon name="mic" size={16} /></span>
-      <h2 id="voz-title">Instalar Mejorar voz</h2>
+      <h2 id="voz-title">{tr("Instalar Mejorar voz", "Install Enhance voice")}</h2>
     </header>
     <div id="voz-text" class="text">
       <p>
-        Mejorar voz pone un efecto de audio en <strong>{micName}</strong> que quita ruido de fondo y
-        graves molestos. Funciona en todas las apps que usen este micrófono.
+        {tr("Mejorar voz pone un efecto de audio en", "Enhance voice puts an audio effect on")}
+        <strong>{micName}</strong>
+        {tr(
+          "que quita ruido de fondo y graves molestos. Funciona en todas las apps que usen este micrófono.",
+          "that removes background noise and annoying rumble. It works in every app that uses this microphone.",
+        )}
       </p>
       <ul>
-        <li>Windows te pedirá permiso de administrador, solo para instalarlo.</li>
-        <li>El audio de Windows se reiniciará unos segundos.</li>
-        <li>Mixer no graba ni guarda tu voz: la procesa al vuelo.</li>
+        <li>{tr("Windows te pedirá permiso de administrador, solo para instalarlo.", "Windows will ask for administrator permission, only to install it.")}</li>
+        <li>{tr("El audio de Windows se reiniciará unos segundos.", "Windows audio will restart for a few seconds.")}</li>
+        <li>{tr("Mixer no graba ni guarda tu voz: la procesa al vuelo.", "Mixer doesn't record or save your voice: it processes it on the fly.")}</li>
       </ul>
       {#if enhancements === "enhancement"}
         <p class="warn">
-          Este micrófono usa una <strong>mejora de audio</strong> de Windows (como Voice Clarity)
-          que puede no dejar funcionar a Mejorar voz. Si hace falta, se quitará en este micrófono;
-          vuelve sola si quitas Mejorar voz.
+          {tr(
+            "Este micrófono usa una mejora de audio de Windows (como Voice Clarity) que puede no dejar funcionar a Mejorar voz. Si hace falta, se quitará en este micrófono; vuelve sola si quitas Mejorar voz.",
+            "This microphone uses a Windows audio enhancement (such as Voice Clarity) that may keep Enhance voice from working. If needed, it will be removed on this microphone; it comes back on its own if you remove Enhance voice.",
+          )}
         </p>
       {:else if enhancements === "effectsOff"}
         <p class="warn">
-          Este micrófono tiene las <strong>Mejoras de audio</strong> de Windows desactivadas, y así
-          Mejorar voz no puede funcionar. Si instalas, se activarán en este micrófono; vuelven a
-          quedar como estaban si quitas Mejorar voz.
+          {tr(
+            "Este micrófono tiene las Mejoras de audio de Windows desactivadas, y así Mejorar voz no puede funcionar. Si instalas, se activarán en este micrófono; vuelven a quedar como estaban si quitas Mejorar voz.",
+            "This microphone has Windows audio enhancements turned off, so Enhance voice can't work. If you install, they will be turned on for this microphone; they go back to how they were if you remove Enhance voice.",
+          )}
         </p>
       {/if}
     </div>
     <footer>
       <button type="button" class="secondary" bind:this={cancelButton} onclick={cancel}>
-        Cancelar
+        {tr("Cancelar", "Cancel")}
       </button>
-      <button type="button" class="primary" onclick={confirm}>Instalar</button>
+      <button type="button" class="primary" onclick={confirm}>{tr("Instalar", "Install")}</button>
     </footer>
   </div>
 </dialog>

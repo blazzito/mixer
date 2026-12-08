@@ -2,26 +2,43 @@
 // virtual de Windows) y validación igual a la de Rust (state.rs).
 
 import type { MicHotkey, MicHotkeyMode, OsdPosition } from "./api";
+import { i18n, tr } from "./i18n.svelte";
 
-export const OSD_POSITIONS: { value: OsdPosition; label: string }[] = [
-  { value: "bottomRight", label: "Esquina" },
-  { value: "topCenter", label: "Arriba" },
-  { value: "bottomCenter", label: "Abajo" },
-];
+/** Posiciones de los avisos en pantalla (en el idioma en uso). */
+export function osdPositions(): { value: OsdPosition; label: string }[] {
+  return [
+    { value: "bottomRight", label: tr("Esquina", "Corner") },
+    { value: "topCenter", label: tr("Arriba", "Top") },
+    { value: "bottomCenter", label: tr("Abajo", "Bottom") },
+  ];
+}
 
-export const MODES: { value: MicHotkeyMode; label: string; hint: string }[] = [
-  {
-    value: "pushToTalk",
-    label: "Pulsar para hablar",
-    hint: "Silenciado; se abre mientras mantienes el atajo.",
-  },
-  { value: "toggle", label: "Silenciar / activar", hint: "Cada pulsación cambia el estado." },
-  {
-    value: "pushToMute",
-    label: "Pulsar para silenciar",
-    hint: "Abierto; se silencia mientras mantienes el atajo.",
-  },
-];
+/** Modos del atajo del micrófono (en el idioma en uso). */
+export function modes(): { value: MicHotkeyMode; label: string; hint: string }[] {
+  return [
+    {
+      value: "pushToTalk",
+      label: tr("Pulsar para hablar", "Push to talk"),
+      hint: tr(
+        "Silenciado; se abre mientras mantienes el atajo.",
+        "Muted; it opens while you hold the shortcut.",
+      ),
+    },
+    {
+      value: "toggle",
+      label: tr("Silenciar / activar", "Mute / unmute"),
+      hint: tr("Cada pulsación cambia el estado.", "Each press switches it."),
+    },
+    {
+      value: "pushToMute",
+      label: tr("Pulsar para silenciar", "Push to mute"),
+      hint: tr(
+        "Abierto; se silencia mientras mantienes el atajo.",
+        "Open; it mutes while you hold the shortcut.",
+      ),
+    },
+  ];
+}
 
 const NAMES: Record<number, string> = {
   0x08: "Retroceso",
@@ -70,6 +87,27 @@ const NAMES: Record<number, string> = {
   0xe2: "<",
 };
 
+/** En inglés, las que se llaman distinto. */
+const NAMES_EN: Record<number, string> = {
+  0x08: "Backspace",
+  0x13: "Pause",
+  0x14: "Caps Lock",
+  0x20: "Space",
+  0x21: "Page Up",
+  0x22: "Page Down",
+  0x23: "End",
+  0x24: "Home",
+  0x2c: "Print Screen",
+  0x2e: "Delete",
+  0x5d: "Menu",
+  0x90: "Num Lock",
+  0x91: "Scroll Lock",
+  0xb0: "Next track",
+  0xb1: "Previous track",
+  0xb2: "Stop",
+  0xb3: "Play/Pause",
+};
+
 /** Modificadores y teclas que Rust rechaza (ver `MicHotkey::check`). */
 export function isAllowedKey(key: number): boolean {
   return !(
@@ -90,7 +128,8 @@ export function keyName(key: number): string {
   }
   if (key >= 0x60 && key <= 0x69) return `Num ${key - 0x60}`;
   if (key >= 0x70 && key <= 0x87) return `F${key - 0x6f}`;
-  return NAMES[key] ?? `Tecla ${key}`;
+  if (i18n.english && NAMES_EN[key]) return NAMES_EN[key];
+  return NAMES[key] ?? tr(`Tecla ${key}`, `Key ${key}`);
 }
 
 export function comboLabel(hotkey: Pick<MicHotkey, "key" | "ctrl" | "alt" | "shift">): string {

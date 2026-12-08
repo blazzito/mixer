@@ -1,5 +1,6 @@
 <script lang="ts">
   // Confirmación de "Restablecer audio de Windows" (se pide desde la bandeja).
+  import { tr } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
 
@@ -36,17 +37,19 @@
   <div class="card">
     <header>
       <span class="badge"><Icon name="warning" size={16} /></span>
-      <h2 id="reset-title">Restablecer audio de Windows</h2>
+      <h2 id="reset-title">{tr("Restablecer audio de Windows", "Reset Windows audio")}</h2>
     </header>
     <p id="reset-text">
-      Todas las apps volverán a sonar por el dispositivo predeterminado de Windows y al 100 %, y
-      quedarán en "Sin asignar". Tus canales se conservan.
+      {tr(
+        'Todas las apps volverán a sonar por el dispositivo predeterminado de Windows y al 100 %, y quedarán en "Sin asignar". Tus canales se conservan.',
+        'Every app will play on the Windows default device again at 100%, and move to "Unassigned". Your channels are kept.',
+      )}
     </p>
     <footer>
       <button type="button" class="secondary" bind:this={cancelButton} onclick={cancel}>
-        Cancelar
+        {tr("Cancelar", "Cancel")}
       </button>
-      <button type="button" class="primary" onclick={confirm}>Restablecer</button>
+      <button type="button" class="primary" onclick={confirm}>{tr("Restablecer", "Reset")}</button>
     </footer>
   </div>
 </dialog>

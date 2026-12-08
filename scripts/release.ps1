@@ -4,8 +4,9 @@
 #
 # Antes: subir la versión en src-tauri/tauri.conf.json, src-tauri/Cargo.toml
 # y package.json (las tres iguales), escribir su sección "## <versión>" en
-# CHANGELOG.md, hacer commit y push a main. Las notas del release salen de
-# esa sección (la misma que muestra la app); -Notes las reemplaza.
+# CHANGELOG.md (español) y CHANGELOG.en.md (inglés), hacer commit y push a
+# main. Las notas del release son las dos secciones (las mismas que muestra
+# la app según el idioma); -Notes las reemplaza.
 #
 # Compila el instalador firmado con la clave de %USERPROFILE%\.tauri\mixer.key
 # (nunca entra en git), genera latest.json (lo que lee "Buscar
@@ -31,9 +32,11 @@ try {
     }
     $tag = "v$version"
 
-    # --- Notas: la sección "## <versión>" de CHANGELOG.md ----------------------
-    if (-not $Notes) {
-        $lines = [System.IO.File]::ReadAllLines((Join-Path $root "CHANGELOG.md"), [System.Text.Encoding]::UTF8)
+    # --- Notas: la sección "## <versión>" de CHANGELOG.md y CHANGELOG.en.md ----
+    function Get-Section([string]$file) {
+        $path = Join-Path $root $file
+        if (-not (Test-Path $path)) { return "" }
+        $lines = [System.IO.File]::ReadAllLines($path, [System.Text.Encoding]::UTF8)
         $section = New-Object System.Collections.Generic.List[string]
         $inside = $false
         foreach ($line in $lines) {
@@ -44,8 +47,15 @@ try {
             }
             if ($inside) { $section.Add($line) }
         }
-        $Notes = ($section -join "`n").Trim()
-        if (-not $Notes) { throw "CHANGELOG.md no tiene notas para la versión $version (## $version)." }
+        return ($section -join "`n").Trim()
+    }
+    if (-not $Notes) {
+        $es = Get-Section "CHANGELOG.md"
+        $en = Get-Section "CHANGELOG.en.md"
+        if (-not $es) { throw "CHANGELOG.md no tiene notas para la versión $version (## $version)." }
+        if (-not $en) { throw "CHANGELOG.en.md no tiene notas para la versión $version (## $version)." }
+        # Las dos: español y, debajo, inglés.
+        $Notes = "$es`n`n---`n`n$en"
     }
 
     # --- El release sale del commit que ya está en GitHub -----------------------

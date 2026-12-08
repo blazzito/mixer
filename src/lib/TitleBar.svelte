@@ -2,6 +2,7 @@
   // Barra de título propia (la de Windows está desactivada en tauri.conf.json).
   // Arrastrar la barra mueve la ventana; doble clic maximiza o restaura.
   // Los botones usan comandos propios de Mixer, sin permisos de ventana de Tauri.
+  import { tr } from "./i18n.svelte";
   import { onMount } from "svelte";
   import { api, events } from "./api";
   import Icon from "./Icon.svelte";
@@ -39,8 +40,8 @@
     <button
       type="button"
       class="minimize"
-      aria-label="Minimizar"
-      title="Minimizar"
+      aria-label={tr("Minimizar", "Minimize")}
+      title={tr("Minimizar", "Minimize")}
       onclick={() => api.windowMinimize()}
     >
       <Icon name="minimize" size={16} />
@@ -48,8 +49,8 @@
     <button
       type="button"
       class="maximize"
-      aria-label={maximized ? "Restaurar" : "Maximizar"}
-      title={maximized ? "Restaurar" : "Maximizar"}
+      aria-label={maximized ? tr("Restaurar", "Restore") : tr("Maximizar", "Maximize")}
+      title={maximized ? tr("Restaurar", "Restore") : tr("Maximizar", "Maximize")}
       onclick={() => api.windowToggleMaximize()}
     >
       <Icon name={maximized ? "restore" : "maximize"} size={16} />
@@ -57,8 +58,8 @@
     <button
       type="button"
       class="close"
-      aria-label="Cerrar (sigue en la bandeja)"
-      title="Cerrar (sigue en la bandeja)"
+      aria-label={tr("Cerrar (sigue en la bandeja)", "Close (keeps running in the tray)")}
+      title={tr("Cerrar (sigue en la bandeja)", "Close (keeps running in the tray)")}
       onclick={() => api.windowClose()}
     >
       <Icon name="close" size={16} />

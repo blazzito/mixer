@@ -3,6 +3,7 @@
   // el micrófono predeterminado y una etiqueta por cada mejora encendida. Si
   // no está instalado, el
   // interruptor pide instalarlo (con confirmación: Windows pedirá permiso).
+  import { tr } from "./i18n.svelte";
   import type { VozView } from "./api";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
@@ -16,30 +17,33 @@
   const badges = $derived(on && voz.settings && !installing ? vozBadges(voz.settings, mixer.data?.vozPresets) : []);
 
   const summary = $derived.by(() => {
-    if (installing) return "Instalando…";
+    if (installing) return tr("Instalando…", "Installing…");
     switch (voz.state) {
       case "unavailable":
-        return "Falta el instalador";
+        return tr("Falta el instalador", "Installer missing");
       case "notInstalled":
-        return "Sin instalar";
+        return tr("Sin instalar", "Not installed");
       case "off":
-        return "Apagado";
+        return tr("Apagado", "Off");
       case "on":
-        return badges.length ? "" : "Sin mejoras activas";
+        return badges.length ? "" : tr("Sin mejoras activas", "No enhancements on");
     }
   });
 
   const title = $derived.by(() => {
-    if (installing) return "Instalando Mejorar voz en este micrófono…";
+    if (installing) return tr("Instalando Mejorar voz en este micrófono…", "Installing Enhance voice on this microphone…");
     switch (voz.state) {
       case "unavailable":
-        return "No se encontró el instalador de Mejorar voz junto a Mixer";
+        return tr("No se encontró el instalador de Mejorar voz junto a Mixer", "Enhance voice's installer wasn't found next to Mixer");
       case "notInstalled":
-        return "Instalar Mejorar voz en este micrófono: quita ruido de fondo y graves molestos";
+        return tr(
+          "Instalar Mejorar voz en este micrófono: quita ruido de fondo y graves molestos",
+          "Install Enhance voice on this microphone: removes background noise and annoying rumble",
+        );
       case "off":
-        return "Encender Mejorar voz";
+        return tr("Encender Mejorar voz", "Turn on Enhance voice");
       case "on":
-        return "Apagar Mejorar voz";
+        return tr("Apagar Mejorar voz", "Turn off Enhance voice");
     }
   });
 </script>
@@ -52,7 +56,7 @@
     role="switch"
     checked={on}
     {disabled}
-    aria-label="Mejorar voz"
+    aria-label={tr("Mejorar voz", "Enhance voice")}
     onchange={(e) => {
       // El estado lo manda Rust: la casilla no cambia sola.
       e.currentTarget.checked = on;
@@ -60,7 +64,7 @@
     }}
   />
   <span class="text">
-    <span class="name">Mejorar voz</span>
+    <span class="name">{tr("Mejorar voz", "Enhance voice")}</span>
     {#if summary}<span class="summary" aria-live="polite">{summary}</span>{/if}
   </span>
 </label>
@@ -68,8 +72,8 @@
   <button
     type="button"
     class="gear"
-    aria-label="Ajustes de Mejorar voz"
-    title="Ajustes de Mejorar voz"
+    aria-label={tr("Ajustes de Mejorar voz", "Enhance voice settings")}
+    title={tr("Ajustes de Mejorar voz", "Enhance voice settings")}
     disabled={installing}
     onclick={() => (mixer.vozPanelOpen = true)}
   >
@@ -78,7 +82,7 @@
 {/if}
 </div>
 {#if badges.length}
-  <ul class="badges" aria-label="Mejoras encendidas">
+  <ul class="badges" aria-label={tr("Mejoras encendidas", "Enhancements on")}>
     {#each badges as b (b.text)}
       <li title={b.title}>{b.text}</li>
     {/each}

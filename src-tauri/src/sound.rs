@@ -14,6 +14,7 @@ use voz_dsp::SoundSettings;
 use voz_dsp::ids;
 use voz_dsp::settings::{BANDS, Band};
 use windows_registry::LOCAL_MACHINE;
+use crate::tr;
 
 use crate::voz::{BandView, VozState};
 
@@ -141,7 +142,11 @@ impl TryFrom<&SoundSettingsView> for SoundSettings {
 /// Los ajustes de la salida (si tiene el efecto).
 pub fn settings(endpoint_id: &str) -> Result<SoundSettingsView, String> {
     if !installed(endpoint_id) {
-        return Err("Mejorar sonido no está instalado en esta salida".into());
+        return Err(tr!(
+            "Mejorar sonido no está instalado en esta salida",
+            "Enhance sound isn't installed on this output"
+        )
+        .into());
     }
     let key = settings_key(endpoint_id).ok_or("no se pudieron leer los ajustes")?;
     Ok((&SoundSettings::read(|name| key.get_u32(name).ok())).into())
@@ -152,7 +157,11 @@ pub fn settings(endpoint_id: &str) -> Result<SoundSettingsView, String> {
 pub fn set_settings(endpoint_id: &str, new: &SoundSettingsView) -> Result<(), String> {
     let new = SoundSettings::try_from(new)?;
     if !installed(endpoint_id) {
-        return Err("Mejorar sonido no está instalado en esta salida".into());
+        return Err(tr!(
+            "Mejorar sonido no está instalado en esta salida",
+            "Enhance sound isn't installed on this output"
+        )
+        .into());
     }
     let path = ids::output_key(endpoint_id).ok_or("salida inválida")?;
     let key = LOCAL_MACHINE
@@ -185,7 +194,13 @@ pub fn meters(endpoint_id: &str) -> Result<Option<crate::voz::MetersView>, Strin
     crate::voz::watch_meters(endpoint_id, &key, &share, || {
         installed(endpoint_id)
             .then_some(())
-            .ok_or_else(|| "Mejorar sonido no está instalado en esta salida".to_string())
+            .ok_or_else(|| {
+                tr!(
+                    "Mejorar sonido no está instalado en esta salida",
+                    "Enhance sound isn't installed on this output"
+                )
+                .to_string()
+            })
     })
 }
 

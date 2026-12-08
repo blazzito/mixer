@@ -2,6 +2,7 @@
   // Una columna del mezclador (Micrófono, Maestro o un canal): cabecera,
   // dispositivo, slider con medidor, porcentaje + silencio y la zona de apps
   // (donde se sueltan, salvo en el Micrófono, que solo las muestra).
+  import { tr } from "./i18n.svelte";
   import type { Snippet } from "svelte";
   import { flip } from "svelte/animate";
   import type { AppInfo } from "./api";
@@ -23,7 +24,7 @@
     level,
     zone,
     zoneTitle,
-    emptyText = "Arrastra aquí una app",
+    emptyText,
     zoneFooter,
     apps,
     device,
@@ -86,7 +87,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <header
     class:movable={channelId !== undefined}
-    title={channelId !== undefined ? "Arrastra para reordenar" : undefined}
+    title={channelId !== undefined ? tr("Arrastra para reordenar", "Drag to reorder") : undefined}
     onpointerdown={channelId !== undefined
       ? (e) => reorder.press(e, channelId)
       : undefined}
@@ -103,11 +104,17 @@
         class:on={dial.on}
         aria-pressed={dial.on}
         aria-label={dial.on
-          ? `El dial de volumen mueve ${title}: dejar de usarlo`
-          : `Hacer que el dial de volumen mueva ${title}`}
+          ? tr(`El dial de volumen mueve ${title}: dejar de usarlo`, `The volume dial moves ${title}: stop using it`)
+          : tr(`Hacer que el dial de volumen mueva ${title}`, `Make the volume dial move ${title}`)}
         title={dial.on
-          ? "El dial y las teclas de volumen mueven este canal (clic para devolverlos al Maestro)"
-          : "Hacer que el dial y las teclas de volumen muevan este canal"}
+          ? tr(
+              "El dial y las teclas de volumen mueven este canal (clic para devolverlos al Maestro)",
+              "The volume dial and keys move this channel (click to give them back to the Master)",
+            )
+          : tr(
+              "Hacer que el dial y las teclas de volumen muevan este canal",
+              "Make the volume dial and keys move this channel",
+            )}
         onclick={dial.ontoggle}
       >
         <Icon name="dial" size={16} />
@@ -117,8 +124,8 @@
       <button
         type="button"
         class="gear"
-        aria-label="Editar {title}"
-        title="Editar canal"
+        aria-label={tr(`Editar ${title}`, `Edit ${title}`)}
+        title={tr("Editar canal", "Edit channel")}
         onclick={onedit}
       >
         <Icon name="gear" size={16} />
@@ -129,11 +136,11 @@
   <div class="device">{@render device()}</div>
 
   <div class="percent" inert={inactive}>
-    <PercentInput value={volume} label="Volumen de {title}" onchange={onvolume} />
+    <PercentInput value={volume} label={tr(`Volumen de ${title}`, `${title} volume`)} onchange={onvolume} />
   </div>
 
   <div class="slider" inert={inactive}>
-    <VSlider value={volume} {color} {level} {muted} label="Volumen de {title}" onchange={onvolume} />
+    <VSlider value={volume} {color} {level} {muted} label={tr(`Volumen de ${title}`, `${title} volume`)} onchange={onvolume} />
   </div>
 
   <div class="controls">
@@ -143,8 +150,8 @@
       class:on={muted}
       disabled={inactive}
       aria-pressed={muted}
-      aria-label={muted ? `Activar sonido de ${title}` : `Silenciar ${title}`}
-      title={muted ? "Activar sonido" : "Silenciar"}
+      aria-label={muted ? tr(`Activar sonido de ${title}`, `Unmute ${title}`) : tr(`Silenciar ${title}`, `Mute ${title}`)}
+      title={muted ? tr("Activar sonido", "Unmute") : tr("Silenciar", "Mute")}
       onclick={onmute}
     >
       <Icon name={muted ? icons.off : icons.on} size={18} />
@@ -163,7 +170,7 @@
           <AppChip {app} {color} {zone} />
         </div>
       {:else}
-        <p class="empty">{emptyText}</p>
+        <p class="empty">{emptyText ?? tr("Arrastra aquí una app", "Drag an app here")}</p>
       {/each}
       {/if}
       {@render zoneFooter?.()}

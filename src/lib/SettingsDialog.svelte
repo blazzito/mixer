@@ -6,6 +6,7 @@
   // privacidad).
   // Se abre con el engranaje de la ventana o con "Configuración…" en la bandeja.
   // Cada cambio se aplica al momento (Rust lo guarda y sincroniza la bandeja).
+  import { tr } from "./i18n.svelte";
   import { onMount } from "svelte";
   import {
     api,
@@ -14,11 +15,12 @@
     type OsdSettings,
     type Device,
     type DevicesOverview,
+    type LanguageSetting,
     type SoundOutput,
     type Theme,
   } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
-  import { blocksTyping, comboLabel, isAllowedKey, MODES, OSD_POSITIONS } from "./hotkeys";
+  import { blocksTyping, comboLabel, isAllowedKey, modes, osdPositions } from "./hotkeys";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
   import { mixer } from "./mixer.svelte";
@@ -31,29 +33,45 @@
   const settings = $derived(mixer.data?.settings);
 
   type Page = "general" | "mic" | "osd" | "devices" | "about";
-  const PAGES: { id: Page; label: string; icon: IconName }[] = [
-    { id: "general", label: "General", icon: "sliders" },
-    { id: "mic", label: "Micrófono", icon: "mic" },
-    { id: "osd", label: "Avisos", icon: "bell" },
-    { id: "devices", label: "Dispositivos", icon: "headphones" },
-    { id: "about", label: "Acerca de", icon: "info" },
-  ];
+  function pages(): { id: Page; label: string; icon: IconName }[] {
+    return [
+      { id: "general", label: tr("General", "General"), icon: "sliders" },
+      { id: "mic", label: tr("Micrófono", "Microphone"), icon: "mic" },
+      { id: "osd", label: tr("Avisos", "Notices"), icon: "bell" },
+      { id: "devices", label: tr("Dispositivos", "Devices"), icon: "headphones" },
+      { id: "about", label: tr("Acerca de", "About"), icon: "info" },
+    ];
+  }
+
+  function languages(): { value: LanguageSetting; label: string }[] {
+    return [
+      { value: "auto", label: tr("Automático", "Automatic") },
+      { value: "es", label: "Español" },
+      { value: "en", label: "English" },
+    ];
+  }
   let page = $state<Page>("general");
 
   // --- Mejorar voz del micrófono predeterminado (página Dispositivos) ---
   const mic = $derived(mixer.data?.mic);
   const voz = $derived(mic?.voz ?? null);
   const vozText = $derived.by(() => {
-    if (mixer.vozInstalling) return "Instalando… (Windows pedirá permiso)";
+    if (mixer.vozInstalling) return tr("Instalando… (Windows pedirá permiso)", "Installing… (Windows will ask for permission)");
     switch (voz?.state) {
       case "on":
-        return "Activo: quita ruido, ecualiza y nivela tu voz para todas las apps.";
+        return tr(
+          "Activo: quita ruido, ecualiza y nivela tu voz para todas las apps.",
+          "On: removes noise, equalizes and levels your voice for every app.",
+        );
       case "off":
-        return "Instalado, apagado.";
+        return tr("Instalado, apagado.", "Installed, off.");
       case "notInstalled":
-        return "Sin instalar: quita el ruido de fondo y mejora tu voz en todas las apps.";
+        return tr(
+          "Sin instalar: quita el ruido de fondo y mejora tu voz en todas las apps.",
+          "Not installed: removes background noise and improves your voice in every app.",
+        );
       default:
-        return "No disponible en esta copia de Mixer.";
+        return tr("No disponible en esta copia de Mixer.", "Not available in this copy of Mixer.");
     }
   });
 
@@ -80,17 +98,25 @@
     !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
   function soundText(output: SoundOutput): string {
-    if (soundBusy === output.id) return "Instalando… Windows pedirá permiso y el audio se corta unos segundos.";
-    if (soundConfirm === output.id) return "Pide permiso de administrador y reinicia el audio unos segundos.";
+    if (soundBusy === output.id)
+      return tr(
+        "Instalando… Windows pedirá permiso y el audio se corta unos segundos.",
+        "Installing… Windows will ask for permission and audio cuts out for a few seconds.",
+      );
+    if (soundConfirm === output.id)
+      return tr(
+        "Pide permiso de administrador y reinicia el audio unos segundos.",
+        "It asks for administrator permission and restarts audio for a few seconds.",
+      );
     switch (output.sound.state) {
       case "on":
-        return "Activo";
+        return tr("Activo", "On");
       case "off":
-        return "Instalado, apagado";
+        return tr("Instalado, apagado", "Installed, off");
       case "notInstalled":
-        return "Sin instalar";
+        return tr("Sin instalar", "Not installed");
       default:
-        return "No disponible en esta copia de Mixer";
+        return tr("No disponible en esta copia de Mixer", "Not available in this copy of Mixer");
     }
   }
 
@@ -104,10 +130,12 @@
     );
   }
 
-  const THEMES: { value: Theme; label: string }[] = [
-    { value: "dark", label: "Oscuro" },
-    { value: "light", label: "Claro" },
-  ];
+  function themes(): { value: Theme; label: string }[] {
+    return [
+      { value: "dark", label: tr("Oscuro", "Dark") },
+      { value: "light", label: tr("Claro", "Light") },
+    ];
+  }
 
   onMount(() => {
     api.appVersion().then(
@@ -254,29 +282,32 @@
         <Icon name={device.missing ? "warning" : deviceIcon(device)} size={16} />
       </span>
       <span class="device-name" title={device.name}>{shortDeviceName(device.name)}</span>
-      <span class="kind">{device.mic ? "Micrófono" : "Salida"}</span>
+      <span class="kind">{device.mic ? tr("Micrófono", "Microphone") : tr("Salida", "Output")}</span>
       <span class="status" class:warn={device.missing}>
-        {device.missing ? "Desconectado" : "Deshabilitado"}
+        {device.missing ? tr("Desconectado", "Disconnected") : tr("Deshabilitado", "Disabled")}
       </span>
       <span class="actions">
         {#if device.missing}
           <button
             type="button"
             class="secondary"
-            title="Mixer deja de recordarlo; si lo vuelves a conectar, aparece de nuevo"
+            title={tr(
+              "Mixer deja de recordarlo; si lo vuelves a conectar, aparece de nuevo",
+              "Mixer stops remembering it; if you plug it in again, it shows up again",
+            )}
             onclick={() => mixer.forgetDevice(device.id, device.mic)}
           >
-            Olvidar
+            {tr("Olvidar", "Forget")}
           </button>
         {:else}
           <button
             type="button"
             class="secondary"
             disabled={!canToggle}
-            title="Lo vuelve a habilitar en Windows"
+            title={tr("Lo vuelve a habilitar en Windows", "Enables it again in Windows")}
             onclick={() => mixer.setDeviceEnabled(device.id, true, device.mic)}
           >
-            Habilitar
+            {tr("Habilitar", "Enable")}
           </button>
         {/if}
       </span>
@@ -297,11 +328,11 @@
     <div class="card">
       <header>
         <span class="badge"><Icon name="gear" size={16} /></span>
-        <h2 id="settings-title">Configuración</h2>
+        <h2 id="settings-title">{tr("Configuración", "Settings")}</h2>
         <button
           type="button"
           class="icon-button"
-          aria-label="Cerrar configuración"
+          aria-label={tr("Cerrar configuración", "Close settings")}
           bind:this={closeButton}
           onclick={close}
         >
@@ -310,8 +341,8 @@
       </header>
 
       <div class="layout">
-        <nav aria-label="Secciones de la configuración">
-          {#each PAGES as p (p.id)}
+        <nav aria-label={tr("Secciones de la configuración", "Settings sections")}>
+          {#each pages() as p (p.id)}
             <button
               type="button"
               class:current={page === p.id}
@@ -328,11 +359,11 @@
       <div class="body">
       {#if page === "general"}
       <section aria-labelledby="settings-look">
-        <h3 id="settings-look">Apariencia</h3>
+        <h3 id="settings-look">{tr("Apariencia", "Appearance")}</h3>
         <div class="row">
-          <span class="label" id="theme-label">Tema</span>
+          <span class="label" id="theme-label">{tr("Tema", "Theme")}</span>
           <div class="segmented" role="radiogroup" aria-labelledby="theme-label">
-            {#each THEMES as theme (theme.value)}
+            {#each themes() as theme (theme.value)}
               <!-- Radios reales: flechas del teclado y lectores de pantalla. -->
               <label class:checked={settings.theme === theme.value}>
                 <input
@@ -349,12 +380,36 @@
         </div>
       </section>
 
+      <section aria-labelledby="settings-language">
+        <h3 id="settings-language">{tr("Idioma", "Language")}</h3>
+        <div class="row stacked">
+          <span class="text">
+            <span class="label" id="language-label">{tr("Idioma de Mixer", "Mixer's language")}</span>
+            <span class="hint">{tr("Automático usa el idioma de Windows.", "Automatic uses the Windows language.")}</span>
+          </span>
+          <div class="segmented" role="radiogroup" aria-labelledby="language-label">
+            {#each languages() as option (option.value)}
+              <label class:checked={settings.language === option.value}>
+                <input
+                  type="radio"
+                  name="language"
+                  value={option.value}
+                  checked={settings.language === option.value}
+                  onchange={() => mixer.updateSettings({ language: option.value })}
+                />
+                {option.label}
+              </label>
+            {/each}
+          </div>
+        </div>
+      </section>
+
       <section aria-labelledby="settings-start">
-        <h3 id="settings-start">Inicio</h3>
+        <h3 id="settings-start">{tr("Inicio", "Startup")}</h3>
         <label class="row">
           <span class="text">
-            <span class="label">Iniciar con Windows</span>
-            <span class="hint">Mixer se abre solo al iniciar sesión.</span>
+            <span class="label">{tr("Iniciar con Windows", "Start with Windows")}</span>
+            <span class="hint">{tr("Mixer se abre solo al iniciar sesión.", "Mixer opens on its own when you sign in.")}</span>
           </span>
           <input
             type="checkbox"
@@ -365,8 +420,8 @@
         </label>
         <label class="row" class:disabled={!settings.startWithWindows}>
           <span class="text">
-            <span class="label">Iniciar minimizado</span>
-            <span class="hint">Al iniciar con Windows, queda solo en la bandeja.</span>
+            <span class="label">{tr("Iniciar minimizado", "Start minimized")}</span>
+            <span class="hint">{tr("Al iniciar con Windows, queda solo en la bandeja.", "When starting with Windows, it stays in the tray only.")}</span>
           </span>
           <input
             type="checkbox"
@@ -379,16 +434,19 @@
       </section>
       {:else if page === "mic"}
       <section aria-labelledby="settings-mic">
-        <h3 id="settings-mic">Atajo del micrófono</h3>
+        <h3 id="settings-mic">{tr("Atajo del micrófono", "Microphone shortcut")}</h3>
         <div class="row">
           <span class="text">
             <span class="label">
-              {recording ? "Pulsa la combinación…" : hotkey ? comboLabel(hotkey) : "Sin atajo"}
+              {recording ? tr("Pulsa la combinación…", "Press the combination…") : hotkey ? comboLabel(hotkey) : tr("Sin atajo", "No shortcut")}
             </span>
             <span class="hint">
               {recording
-                ? "Esc para cancelar."
-                : "Funciona en cualquier app. La combinación deja de llegar a las demás apps."}
+                ? tr("Esc para cancelar.", "Esc to cancel.")
+                : tr(
+                    "Funciona en cualquier app. La combinación deja de llegar a las demás apps.",
+                    "It works in any app. The combination no longer reaches the other apps.",
+                  )}
             </span>
           </span>
           <span class="actions">
@@ -403,11 +461,11 @@
               onkeydown={onRecordKey}
               onblur={() => (recording = false)}
             >
-              {recording ? "Esperando…" : hotkey ? "Cambiar" : "Elegir atajo"}
+              {recording ? tr("Esperando…", "Waiting…") : hotkey ? tr("Cambiar", "Change") : tr("Elegir atajo", "Choose shortcut")}
             </button>
             {#if hotkey && !recording}
               <button type="button" class="secondary" onclick={() => applyHotkey(null)}>
-                Quitar
+                {tr("Quitar", "Remove")}
               </button>
             {/if}
           </span>
@@ -417,17 +475,20 @@
         {:else if hotkey && blocksTyping(hotkey)}
           <p class="note">
             {#if hotkey.ctrl && hotkey.alt}
-              Ctrl + Alt equivale a AltGr: con {comboLabel(hotkey)}, el carácter de AltGr en esa
-              tecla (como @ o #) ya no se escribe en ninguna app. Mejor con Ctrl + Shift o Alt +
-              Shift, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+              {tr(
+                `Ctrl + Alt equivale a AltGr: con ${comboLabel(hotkey)}, el carácter de AltGr en esa tecla (como @ o #) ya no se escribe en ninguna app. Mejor con Ctrl + Shift o Alt + Shift, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).`,
+                `Ctrl + Alt is the same as AltGr: with ${comboLabel(hotkey)}, the AltGr character on that key (such as @ or #) can no longer be typed in any app. Better with Ctrl + Shift or Alt + Shift, or a rarely used key (Pause, Scroll Lock, F13–F24).`,
+              )}
             {:else}
-              Con {comboLabel(hotkey)} solo, esa tecla ya no se escribe en ninguna app. Mejor con
-              Ctrl o Alt, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).
+              {tr(
+                `Con ${comboLabel(hotkey)} solo, esa tecla ya no se escribe en ninguna app. Mejor con Ctrl o Alt, o una tecla poco usada (Pausa, Bloq Despl, F13–F24).`,
+                `With ${comboLabel(hotkey)} alone, that key can no longer be typed in any app. Better with Ctrl or Alt, or a rarely used key (Pause, Scroll Lock, F13–F24).`,
+              )}
             {/if}
           </p>
         {/if}
-        <div class="modes" role="radiogroup" aria-label="Qué hace el atajo">
-          {#each MODES as option (option.value)}
+        <div class="modes" role="radiogroup" aria-label={tr("Qué hace el atajo", "What the shortcut does")}>
+          {#each modes() as option (option.value)}
             <label class="row mode" class:checked={mode === option.value}>
               <input
                 type="radio"
@@ -445,8 +506,8 @@
         </div>
         <label class="row">
           <span class="text">
-            <span class="label">Sonido al silenciar y activar</span>
-            <span class="hint">Un tono corto, para saber el estado sin mirar.</span>
+            <span class="label">{tr("Sonido al silenciar y activar", "Sound when muting and unmuting")}</span>
+            <span class="hint">{tr("Un tono corto, para saber el estado sin mirar.", "A short tone, to know the state without looking.")}</span>
           </span>
           <input
             type="checkbox"
@@ -459,16 +520,19 @@
 
       {:else if page === "osd"}
       <section aria-labelledby="settings-osd">
-        <h3 id="settings-osd">Avisos en pantalla</h3>
+        <h3 id="settings-osd">{tr("Avisos en pantalla", "On-screen notices")}</h3>
         <div class="row stacked">
           <span class="text">
-            <span class="label" id="osd-label">Posición</span>
+            <span class="label" id="osd-label">{tr("Posición", "Position")}</span>
             <span class="hint">
-              Encima de todo, también de juegos en ventana sin bordes. No toman el foco.
+              {tr(
+                "Encima de todo, también de juegos en ventana sin bordes. No toman el foco.",
+                "On top of everything, borderless windowed games too. They don't take focus.",
+              )}
             </span>
           </span>
           <div class="segmented" role="radiogroup" aria-labelledby="osd-label">
-            {#each OSD_POSITIONS as option (option.value)}
+            {#each osdPositions() as option (option.value)}
               <label class:checked={settings.osd.position === option.value}>
                 <input
                   type="radio"
@@ -484,8 +548,8 @@
         </div>
         <label class="row">
           <span class="text">
-            <span class="label">Micrófono</span>
-            <span class="hint">Al silenciarlo o activarlo con su atajo.</span>
+            <span class="label">{tr("Micrófono", "Microphone")}</span>
+            <span class="hint">{tr("Al silenciarlo o activarlo con su atajo.", "When muting or unmuting it with its shortcut.")}</span>
           </span>
           <input
             type="checkbox"
@@ -496,8 +560,8 @@
         </label>
         <label class="row">
           <span class="text">
-            <span class="label">Volumen</span>
-            <span class="hint">Al mover con el dial el canal marcado.</span>
+            <span class="label">{tr("Volumen", "Volume")}</span>
+            <span class="hint">{tr("Al mover con el dial el canal marcado.", "When the dial moves the marked channel.")}</span>
           </span>
           <input
             type="checkbox"
@@ -509,10 +573,12 @@
       </section>
       {:else if page === "devices"}
       <section aria-labelledby="settings-inputs">
-        <h3 id="settings-inputs">Micrófonos</h3>
+        <h3 id="settings-inputs">{tr("Micrófonos", "Microphones")}</h3>
         <p class="note info">
-          Mejorar voz: quita el ruido de fondo, ecualiza y nivela tu voz en todas las apps. Se ajusta en
-          el micrófono predeterminado.
+          {tr(
+            "Mejorar voz: quita el ruido de fondo, ecualiza y nivela tu voz en todas las apps. Se ajusta en el micrófono predeterminado.",
+            "Enhance voice: removes background noise, equalizes and levels your voice in every app. It's adjusted on the default microphone.",
+          )}
         </p>
         {#each overview?.inputs ?? [] as input (input.id)}
           {@const isDefault = sameId(input.id, mic?.defaultDeviceId)}
@@ -521,20 +587,20 @@
             <div class="device-head">
               <span class="device-icon"><Icon name={deviceIcon(input)} size={16} /></span>
               <span class="device-name" title={input.name}>{shortDeviceName(input.name)}</span>
-              <span class="status ok">{isDefault ? "Predeterminado" : "Conectado"}</span>
+              <span class="status ok">{isDefault ? tr("Predeterminado", "Default") : tr("Conectado", "Connected")}</span>
             </div>
             <div class="feature">
               <span class="text">
-                <span class="label">Mejorar voz</span>
+                <span class="label">{tr("Mejorar voz", "Enhance voice")}</span>
                 <span class="hint">
                   {#if isDefault}
                     {vozText}
                   {:else if state === "on" || state === "off"}
-                    Instalado. Para ajustarlo, usa este micrófono.
+                    {tr("Instalado. Para ajustarlo, usa este micrófono.", "Installed. To adjust it, use this microphone.")}
                   {:else if state === "notInstalled"}
-                    Sin instalar. Para instalarlo, usa este micrófono.
+                    {tr("Sin instalar. Para instalarlo, usa este micrófono.", "Not installed. To install it, use this microphone.")}
                   {:else}
-                    No disponible en esta copia de Mixer.
+                    {tr("No disponible en esta copia de Mixer.", "Not available in this copy of Mixer.")}
                   {/if}
                 </span>
               </span>
@@ -546,16 +612,16 @@
                     disabled={!canToggle}
                     onclick={() => mixer.setMicDevice(input.id)}
                   >
-                    Usar este micrófono
+                    {tr("Usar este micrófono", "Use this microphone")}
                   </button>
                 {:else if state === "on" || state === "off"}
                   <button type="button" class="secondary" onclick={() => (mixer.vozPanelOpen = true)}>
-                    Ajustar
+                    {tr("Ajustar", "Adjust")}
                   </button>
                   <input
                     type="checkbox"
                     role="switch"
-                    aria-label="Mejorar voz"
+                    aria-label={tr("Mejorar voz", "Enhance voice")}
                     checked={state === "on"}
                     disabled={mixer.vozInstalling}
                     onchange={() => mixer.toggleVoz()}
@@ -567,7 +633,7 @@
                     disabled={mixer.vozInstalling}
                     onclick={() => mixer.toggleVoz()}
                   >
-                    Instalar…
+                    {tr("Instalar…", "Install…")}
                   </button>
                 {/if}
               </span>
@@ -577,13 +643,15 @@
       </section>
 
       <section aria-labelledby="settings-outputs">
-        <h3 id="settings-outputs">Salidas</h3>
+        <h3 id="settings-outputs">{tr("Salidas", "Outputs")}</h3>
         <p class="note info">
-          Mejorar sonido: ecualizador, nivelar volumen, subir volumen y protección de oídos para todo
-          lo que suena por esa salida. Instalarlo pide permiso de administrador una vez.
+          {tr(
+            "Mejorar sonido: ecualizador, nivelar volumen, subir volumen y protección de oídos para todo lo que suena por esa salida. Instalarlo pide permiso de administrador una vez.",
+            "Enhance sound: equalizer, volume leveling, volume boost and ear protection for everything playing through that output. Installing it asks for administrator permission once.",
+          )}
         </p>
         {#if overview === null}
-          <p class="note info">Cargando…</p>
+          <p class="note info">{tr("Cargando…", "Loading…")}</p>
         {/if}
         {#each overview?.outputs ?? [] as output (output.id)}
           {@const state = output.sound.state}
@@ -592,12 +660,12 @@
               <span class="device-icon"><Icon name={deviceIcon(output)} size={16} /></span>
               <span class="device-name" title={output.name}>{shortDeviceName(output.name)}</span>
               <span class="status ok">
-                {sameId(output.id, mixer.data?.defaultDeviceId) ? "Predeterminada" : "Conectada"}
+                {sameId(output.id, mixer.data?.defaultDeviceId) ? tr("Predeterminada", "Default") : tr("Conectada", "Connected")}
               </span>
             </div>
             <div class="feature">
               <span class="text">
-                <span class="label">Mejorar sonido</span>
+                <span class="label">{tr("Mejorar sonido", "Enhance sound")}</span>
                 <span class="hint">{soundText(output)}</span>
               </span>
               <span class="actions">
@@ -605,19 +673,19 @@
                   <!-- Esperando al instalador. -->
                 {:else if soundConfirm === output.id}
                   <button type="button" class="secondary" onclick={() => (soundConfirm = null)}>
-                    Cancelar
+                    {tr("Cancelar", "Cancel")}
                   </button>
                   <button type="button" class="secondary" onclick={() => installSound(output)}>
-                    Instalar
+                    {tr("Instalar", "Install")}
                   </button>
                 {:else if state === "on" || state === "off"}
                   <button type="button" class="secondary" onclick={() => (soundPanel = output)}>
-                    Ajustar
+                    {tr("Ajustar", "Adjust")}
                   </button>
                   <input
                     type="checkbox"
                     role="switch"
-                    aria-label="Mejorar sonido en {output.name}"
+                    aria-label={tr(`Mejorar sonido en ${output.name}`, `Enhance sound on ${output.name}`)}
                     checked={state === "on"}
                     onchange={(e) => toggleSound(output, e.currentTarget.checked)}
                   />
@@ -628,7 +696,7 @@
                     disabled={soundBusy !== null}
                     onclick={() => (soundConfirm = output.id)}
                   >
-                    Instalar…
+                    {tr("Instalar…", "Install…")}
                   </button>
                 {/if}
               </span>
@@ -648,7 +716,7 @@
             aria-expanded={showHidden}
             onclick={() => (showHidden = !showHidden)}
           >
-            <h3 id="settings-hidden">Deshabilitados y desconectados ({hidden.length})</h3>
+            <h3 id="settings-hidden">{tr("Deshabilitados y desconectados", "Disabled and disconnected")} ({hidden.length})</h3>
             <span class="fold-chevron" class:open={showHidden}><Icon name="chevron" size={14} /></span>
           </button>
           {#if showHidden}
@@ -660,11 +728,11 @@
       {/if}
 
       <section aria-labelledby="settings-audio">
-        <h3 id="settings-audio">Audio</h3>
+        <h3 id="settings-audio">{tr("Audio", "Audio")}</h3>
         <div class="row">
           <span class="text">
-            <span class="label">Restablecer audio de Windows</span>
-            <span class="hint">Todas las apps al predeterminado y al 100 %.</span>
+            <span class="label">{tr("Restablecer audio de Windows", "Reset Windows audio")}</span>
+            <span class="hint">{tr("Todas las apps al predeterminado y al 100 %.", "Every app back to the default and at 100%.")}</span>
           </span>
           <button type="button" class="secondary" onclick={resetAudio}>Restablecer…</button>
         </div>
@@ -674,33 +742,45 @@
         <h3 id="settings-updates">Mixer</h3>
         <div class="row">
           <span class="text">
-            <span class="label">Versión {version ?? "—"}</span>
-            <span class="hint">Solo se conecta a internet cuando lo pides.</span>
+            <span class="label">{tr("Versión", "Version")} {version ?? "—"}</span>
+            <span class="hint">{tr("Solo se conecta a internet cuando lo pides.", "It only goes online when you ask.")}</span>
           </span>
           <button type="button" class="secondary" onclick={checkUpdates}>
-            Buscar actualizaciones
+            {tr("Buscar actualizaciones", "Check for updates")}
           </button>
         </div>
         <div class="row">
           <span class="text">
-            <span class="label">Novedades de esta versión</span>
-            <span class="hint">Lo que trajo la última actualización.</span>
+            <span class="label">{tr("Novedades de esta versión", "What's new in this version")}</span>
+            <span class="hint">{tr("Lo que trajo la última actualización.", "What the last update brought.")}</span>
           </span>
-          <button type="button" class="secondary" onclick={showNotes}>Ver novedades</button>
+          <button type="button" class="secondary" onclick={showNotes}>{tr("Ver novedades", "See what's new")}</button>
         </div>
       </section>
 
       <section aria-labelledby="settings-privacy">
-        <h3 id="settings-privacy">Privacidad</h3>
+        <h3 id="settings-privacy">{tr("Privacidad", "Privacy")}</h3>
         <ul class="facts">
-          <li>Sin cuentas ni telemetría.</li>
-          <li>Solo se conecta a internet cuando buscas actualizaciones.</li>
-          <li>No graba ni guarda audio: Mejorar voz y Mejorar sonido lo procesan al vuelo.</li>
+          <li>{tr("Sin cuentas ni telemetría.", "No accounts or telemetry.")}</li>
+          <li>{tr("Solo se conecta a internet cuando buscas actualizaciones.", "It only goes online when you check for updates.")}</li>
           <li>
-            Guarda su configuración en %APPDATA%\Mixer; los ajustes de Mejorar voz y Mejorar sonido,
-            en HKLM\SOFTWARE\Mixer.
+            {tr(
+              "No graba ni guarda audio: Mejorar voz y Mejorar sonido lo procesan al vuelo.",
+              "It doesn't record or save audio: Enhance voice and Enhance sound process it on the fly.",
+            )}
           </li>
-          <li>Solo pide permiso de administrador para instalar o quitar Mejorar voz y Mejorar sonido.</li>
+          <li>
+            {tr(
+              "Guarda su configuración en %APPDATA%\\Mixer; los ajustes de Mejorar voz y Mejorar sonido, en HKLM\\SOFTWARE\\Mixer.",
+              "It keeps its settings in %APPDATA%\\Mixer; Enhance voice and Enhance sound settings, in HKLM\\SOFTWARE\\Mixer.",
+            )}
+          </li>
+          <li>
+            {tr(
+              "Solo pide permiso de administrador para instalar o quitar Mejorar voz y Mejorar sonido.",
+              "It only asks for administrator permission to install or remove Enhance voice and Enhance sound.",
+            )}
+          </li>
         </ul>
       </section>
       {/if}

@@ -1,14 +1,23 @@
-//! Novedades de cada versión: `CHANGELOG.md` (raíz del repositorio) va
-//! dentro de la app al compilar. Al abrir una versión nueva se muestra su
-//! sección, sin usar la red. `scripts/release.ps1` publica la misma sección
+//! Novedades de cada versión: `CHANGELOG.md` (español) y `CHANGELOG.en.md`
+//! (inglés, desde la 0.7.0), en la raíz del repositorio, van dentro de la
+//! app al compilar. Al abrir una versión nueva se muestra su sección en el
+//! idioma en uso, sin usar la red. `scripts/release.ps1` publica las dos
 //! como notas del release en GitHub.
 //!
 //! Formato: una sección por versión, que empieza con `## <versión>`.
 
 const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+const CHANGELOG_EN: &str = include_str!("../../CHANGELOG.en.md");
 
-/// Texto de la sección de `version` (sin el título), o `None` si no hay.
+/// Texto de la sección de `version` (sin el título) en el idioma en uso, o
+/// `None` si no hay. En inglés, si esa versión no tiene notas en inglés
+/// (las anteriores a la 0.7.0), las de español.
 pub fn notes_for(version: &str) -> Option<&'static str> {
+    if crate::i18n::english()
+        && let Some(notes) = section(CHANGELOG_EN, version)
+    {
+        return Some(notes);
+    }
     section(CHANGELOG, version)
 }
 
@@ -45,11 +54,15 @@ mod tests {
     }
 
     #[test]
-    fn la_version_actual_tiene_notas() {
-        let notes = notes_for(crate::state::CURRENT_VERSION);
+    fn la_version_actual_tiene_notas_en_los_dos_idiomas() {
+        let version = crate::state::CURRENT_VERSION;
         assert!(
-            notes.is_some_and(|n| !n.is_empty()),
+            section(CHANGELOG, version).is_some_and(|n| !n.is_empty()),
             "falta la sección de esta versión en CHANGELOG.md"
+        );
+        assert!(
+            section(CHANGELOG_EN, version).is_some_and(|n| !n.is_empty()),
+            "falta la sección de esta versión en CHANGELOG.en.md"
         );
     }
 }

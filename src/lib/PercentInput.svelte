@@ -1,6 +1,7 @@
 <script lang="ts">
   // Porcentaje grande sobre el slider. Clic = escribir el valor exacto:
   // Enter confirma, Esc (o salir del campo) cancela.
+  import { tr } from "./i18n.svelte";
   import { tick } from "svelte";
 
   let {
@@ -51,12 +52,18 @@
     type="text"
     inputmode="numeric"
     maxlength="4"
-    aria-label="{label} (0 a 100)"
+    aria-label="{label} {tr('(0 a 100)', '(0 to 100)')}"
     {onkeydown}
     onblur={() => (editing = false)}
   />
 {:else}
-  <button type="button" class="value" title="Clic para escribir el valor" aria-label="{label}: {percent} %. Clic para escribir el valor" onclick={start}>
+  <button
+    type="button"
+    class="value"
+    title={tr("Clic para escribir el valor", "Click to type the value")}
+    aria-label={tr(`${label}: ${percent} %. Clic para escribir el valor`, `${label}: ${percent}%. Click to type the value`)}
+    onclick={start}
+  >
     {percent}%
   </button>
 {/if}

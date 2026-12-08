@@ -2,6 +2,7 @@
   // "Novedades de Mixer X": se muestra una vez al abrir la versión recién
   // instalada, con las notas del release (guardadas antes de instalar).
   // Las notas se muestran como texto, nunca como HTML.
+  import { tr } from "./i18n.svelte";
   import type { UpdateNotes } from "./api";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
@@ -34,15 +35,15 @@
   <div class="card">
     <header>
       <span class="badge"><Icon name="download" size={16} /></span>
-      <h2 id="notes-title">Novedades de Mixer {notes.version}</h2>
+      <h2 id="notes-title">{tr("Novedades de Mixer", "What's new in Mixer")} {notes.version}</h2>
     </header>
     {#if notes.notes}
       <pre class="notes">{notes.notes}</pre>
     {:else}
-      <p>Mixer se actualizó a la versión {notes.version}.</p>
+      <p>{tr(`Mixer se actualizó a la versión ${notes.version}.`, `Mixer was updated to version ${notes.version}.`)}</p>
     {/if}
     <footer>
-      <button type="button" class="primary" bind:this={okButton} onclick={close}>Entendido</button>
+      <button type="button" class="primary" bind:this={okButton} onclick={close}>{tr("Entendido", "Got it")}</button>
     </footer>
   </div>
 </dialog>

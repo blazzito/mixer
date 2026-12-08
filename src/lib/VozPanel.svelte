@@ -14,6 +14,7 @@
   import { api, type VozBlock, type VozMeters, type VozSettings } from "./api";
   import { curveDb, logFreqs } from "./eqmath";
   import { presetName } from "./eqpresets";
+  import { locale, tr } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
   import { motionMs } from "./motion";
@@ -28,12 +29,19 @@
   const DETECT_MS = 3000;
   const CUTOFFS = [60, 80, 100, 120];
   const RECOMMENDED: VozBlock[] = ["gate", "eq", "deEsser", "level"];
-  const BLOCK_TEXT: Record<VozBlock, { name: string; detail: string }> = {
-    gate: { name: "Puerta de ruido", detail: "Silencia cuando no hablas" },
-    eq: { name: "Ecualizador", detail: "8 bandas" },
-    deEsser: { name: "De-esser", detail: 'Suaviza las "s"' },
-    level: { name: "Nivelar voz", detail: "Compresor" },
-  };
+  /** Nombre y explicación de cada bloque que se puede reordenar. */
+  function blockText(block: VozBlock): { name: string; detail: string } {
+    switch (block) {
+      case "gate":
+        return { name: tr("Puerta de ruido", "Noise gate"), detail: tr("Silencia cuando no hablas", "Silences when you don't talk") };
+      case "eq":
+        return { name: tr("Ecualizador", "Equalizer"), detail: tr("8 bandas", "8 bands") };
+      case "deEsser":
+        return { name: "De-esser", detail: tr('Suaviza las "s"', 'Softens harsh "s"') };
+      case "level":
+        return { name: tr("Nivelar voz", "Level voice"), detail: tr("Compresor", "Compressor") };
+    }
+  }
 
   let dialog: HTMLDialogElement | undefined = $state();
   let settings = $state<VozSettings | null>(null);
@@ -147,7 +155,12 @@
     }
     if (samples.length < 10) {
       detect = null;
-      mixer.showError("No llegó audio del micrófono. Prueba con alguna app usándolo.");
+      mixer.showError(
+        tr(
+          "No llegó audio del micrófono. Prueba con alguna app usándolo.",
+          "No audio came from the microphone. Try with an app using it.",
+        ),
+      );
       return;
     }
     samples.sort((a, b) => a - b);
@@ -241,12 +254,12 @@
   // --- Textos ---------------------------------------------------------------
 
   function levelText(amount: number): string {
-    return amount < 34 ? "Suave" : amount < 67 ? "Media" : "Fuerte";
+    return amount < 34 ? tr("Suave", "Gentle") : amount < 67 ? tr("Media", "Medium") : tr("Fuerte", "Strong");
   }
 
   function dbText(db: number): string {
     const sign = db > 0 ? "+" : db < 0 ? "−" : "";
-    return `${sign}${Math.abs(db).toLocaleString("es", { maximumFractionDigits: 1 })} dB`;
+    return `${sign}${Math.abs(db).toLocaleString(locale(), { maximumFractionDigits: 1 })} dB`;
   }
 
   // Curva pequeña del ecualizador (120 × 36).
@@ -295,7 +308,7 @@
     class="chevron"
     class:open={open[id]}
     aria-expanded={open[id] ?? false}
-    aria-label={open[id] ? "Menos detalles" : "Más detalles"}
+    aria-label={open[id] ? tr("Menos detalles", "Fewer details") : tr("Más detalles", "More details")}
     onclick={() => (open[id] = !open[id])}
   >
     <Icon name="chevron" size={14} />
@@ -323,15 +336,15 @@
       />
     {:else}
     <header>
-      <h2 id="voz-panel-title">Mejorar voz</h2>
+      <h2 id="voz-panel-title">{tr("Mejorar voz", "Enhance voice")}</h2>
       <span class="mic">{micName}</span>
       {#if settings}
         <label class="active" class:on={settings.enabled}>
-          {settings.enabled ? "Activo" : "Apagado"}
-          {@render toggle(settings.enabled, "Mejorar voz", (on) => update({ enabled: on }))}
+          {settings.enabled ? tr("Activo", "On") : tr("Apagado", "Off")}
+          {@render toggle(settings.enabled, tr("Mejorar voz", "Enhance voice"), (on) => update({ enabled: on }))}
         </label>
       {/if}
-      <button type="button" class="close" aria-label="Cerrar" onclick={close}>
+      <button type="button" class="close" aria-label={tr("Cerrar", "Close")} onclick={close}>
         <Icon name="close" size={16} />
       </button>
     </header>
@@ -343,18 +356,18 @@
         class:on={mic?.listen}
         disabled={!mic?.policyAvailable}
         aria-pressed={mic?.listen ?? false}
-        title="Escucharte por la salida de audio, con la mejora aplicada"
+        title={tr("Escucharte por la salida de audio, con la mejora aplicada", "Hear yourself through the audio output, with the enhancement applied")}
         onclick={() => mixer.toggleMicListen()}
       >
         <Icon name="headphones" size={15} />
-        Escucharme
+        {tr("Escucharme", "Hear myself")}
       </button>
       <button
         type="button"
         class="tool"
         class:on={comparing}
         disabled={!settings || (!settings.enabled && !comparing)}
-        title="Mantén pulsado para oír tu voz sin la mejora"
+        title={tr("Mantén pulsado para oír tu voz sin la mejora", "Hold to hear your voice without the enhancement")}
         onpointerdown={(e) => {
           if (e.button === 0) compareStart();
         }}
@@ -372,36 +385,41 @@
         }}
         onblur={compareEnd}
       >
-        {comparing ? "Sin mejora…" : "Mantener para comparar"}
+        {comparing ? tr("Sin mejora…", "Without enhancement…") : tr("Mantener para comparar", "Hold to compare")}
       </button>
-      <div class="seg" role="group" aria-label="Modo del panel">
+      <div class="seg" role="group" aria-label={tr("Modo del panel", "Panel mode")}>
         <button type="button" aria-pressed={!advanced} onclick={() => setMode(false)}>
-          Simple
+          {tr("Simple", "Simple")}
         </button>
         <button type="button" aria-pressed={advanced} onclick={() => setMode(true)}>
-          Avanzado
+          {tr("Avanzado", "Advanced")}
         </button>
       </div>
     </div>
 
     <div class="levels">
       {#if meters}
-        {#each [{ name: "Entrada", db: meters.inputDb }, { name: "Salida", db: meters.outputDb }] as l (l.name)}
+        {#each [{ name: tr("Entrada", "Input"), db: meters.inputDb }, { name: tr("Salida", "Output"), db: meters.outputDb }] as l (l.name)}
           <span class="level-name">{l.name}</span>
-          <span class="meter" role="meter" aria-label="Nivel de {l.name.toLowerCase()}" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(l.db)}>
+          <span class="meter" role="meter" aria-label={tr(`Nivel de ${l.name.toLowerCase()}`, `${l.name} level`)} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(l.db)}>
             <i style:width="{levelPct(l.db)}%"></i>
           </span>
           <span class="level-db">{l.db <= -99 ? "—" : dbText(Math.round(l.db))}</span>
         {/each}
       {:else}
-        <span class="hint">Los medidores aparecen cuando alguna app (o Mixer, con la ventana a la vista) usa el micrófono.</span>
+        <span class="hint">
+          {tr(
+            "Los medidores aparecen cuando alguna app (o Mixer, con la ventana a la vista) usa el micrófono.",
+            "The meters show up when an app (or Mixer, with its window visible) uses the microphone.",
+          )}
+        </span>
       {/if}
     </div>
 
     {#if loadError}
-      <p class="status">No se pudieron leer los ajustes: {loadError}</p>
+      <p class="status">{tr("No se pudieron leer los ajustes:", "Couldn't read the settings:")} {loadError}</p>
     {:else if !settings}
-      <p class="status">Cargando…</p>
+      <p class="status">{tr("Cargando…", "Loading…")}</p>
     {:else}
       {@const s = settings}
       <div class="list" class:dim={!s.enabled} bind:this={list}>
@@ -409,9 +427,9 @@
         <section class="card" class:off={!s.highPass}>
           <div class="row">
             <span class="grip"></span>
-            {@render toggle(s.highPass, "Filtro de graves", (on) => update({ highPass: on }))}
-            <div class="name">Filtro de graves<small>Zumbido y golpes</small></div>
-            <div class="controls chips" role="group" aria-label="Corte del filtro de graves">
+            {@render toggle(s.highPass, tr("Filtro de graves", "Low cut"), (on) => update({ highPass: on }))}
+            <div class="name">{tr("Filtro de graves", "Low cut")}<small>{tr("Zumbido y golpes", "Hum and thumps")}</small></div>
+            <div class="controls chips" role="group" aria-label={tr("Corte del filtro de graves", "Low cut frequency")}>
               {#each CUTOFFS.includes(s.cutoffHz) ? CUTOFFS : [...CUTOFFS, s.cutoffHz].sort((a, b) => a - b) as hz (hz)}
                 <button
                   type="button"
@@ -430,16 +448,16 @@
         <section class="card" class:off={s.noise === 0}>
           <div class="row">
             <span class="grip"></span>
-            {@render toggle(s.noise > 0, "Supresión de ruido", (on) =>
+            {@render toggle(s.noise > 0, tr("Supresión de ruido", "Noise suppression"), (on) =>
               update({ noise: on ? lastNoise : 0 }),
             )}
-            <div class="name">Supresión de ruido<small>IA · RNNoise</small></div>
+            <div class="name">{tr("Supresión de ruido", "Noise suppression")}<small>{tr("IA · RNNoise", "AI · RNNoise")}</small></div>
             <div class="controls">
               <VozRange
                 value={s.noise}
                 min={0}
                 max={100}
-                label="Supresión de ruido"
+                label={tr("Supresión de ruido", "Noise suppression")}
                 valueText="{s.noise} %"
                 onchange={(v) => {
                   if (v > 0) lastNoise = v;
@@ -447,7 +465,7 @@
                 }}
               />
               <span class="value">{s.noise} %</span>
-              {@render act(meters?.noiseRemovedDb, s.noise > 0, "Cuánto ruido está quitando ahora")}
+              {@render act(meters?.noiseRemovedDb, s.noise > 0, tr("Cuánto ruido está quitando ahora", "How much noise it is removing now"))}
             </div>
           </div>
         </section>
@@ -472,8 +490,8 @@
                 <button
                   type="button"
                   class="grip movable"
-                  aria-label="Mover {BLOCK_TEXT[block].name} (flechas arriba y abajo)"
-                  title="Arrastra para cambiar el orden"
+                  aria-label={tr(`Mover ${blockText(block).name} (flechas arriba y abajo)`, `Move ${blockText(block).name} (up and down arrows)`)}
+                  title={tr("Arrastra para cambiar el orden", "Drag to change the order")}
                   onpointerdown={(e) => startDrag(e, block)}
                   onpointermove={dragMove}
                   onpointerup={endDrag}
@@ -486,14 +504,14 @@
                 <span class="grip"></span>
               {/if}
               {#if block === "gate"}
-                {@render toggle(s.gate, "Puerta de ruido", (on) => update({ gate: on }))}
-                <div class="name">{BLOCK_TEXT.gate.name}<small>{BLOCK_TEXT.gate.detail}</small></div>
+                {@render toggle(s.gate, blockText("gate").name, (on) => update({ gate: on }))}
+                <div class="name">{blockText("gate").name}<small>{blockText("gate").detail}</small></div>
                 <div class="controls">
                   <VozRange
                     value={-s.gateDb}
                     min={-80}
                     max={-20}
-                    label="Umbral de la puerta"
+                    label={tr("Umbral de la puerta", "Gate threshold")}
                     valueText={dbText(-s.gateDb)}
                     onchange={(v) => update({ gateDb: -v })}
                   />
@@ -501,20 +519,20 @@
                   <span
                     class="gate-state"
                     class:closed={meters !== null && s.gate && meters.gateDb >= 3}
-                    title="La puerta deja pasar el audio cuando hablas y lo corta cuando no"
+                    title={tr("La puerta deja pasar el audio cuando hablas y lo corta cuando no", "The gate lets audio through when you talk and cuts it when you don't")}
                   >
-                    {#if meters && s.gate}{meters.gateDb >= 3 ? "Cerrada" : "Abierta"}{/if}
+                    {#if meters && s.gate}{meters.gateDb >= 3 ? tr("Cerrada", "Closed") : tr("Abierta", "Open")}{/if}
                   </span>
                 </div>
                 {#if advanced}{@render chevron("gate")}{/if}
               {:else if block === "eq"}
-                {@render toggle(s.eq, "Ecualizador", (on) => update({ eq: on }))}
-                <div class="name">{BLOCK_TEXT.eq.name}<small>{BLOCK_TEXT.eq.detail}</small></div>
+                {@render toggle(s.eq, blockText("eq").name, (on) => update({ eq: on }))}
+                <div class="name">{blockText("eq").name}<small>{blockText("eq").detail}</small></div>
                 <div class="controls">
                   <button
                     type="button"
                     class="open-eq"
-                    title="Abrir el ecualizador"
+                    title={tr("Abrir el ecualizador", "Open the equalizer")}
                     onclick={() => (eqOpen = true)}
                   >
                     <svg class="mini-eq" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true">
@@ -523,65 +541,65 @@
                     </svg>
                     <span class="eq-text">
                       <span class="current">
-                        {presetName(s.bands, mixer.data?.vozPresets) ?? "Personalizado"}
+                        {presetName(s.bands, mixer.data?.vozPresets) ?? tr("Personalizado", "Custom")}
                       </span>
-                      Abrir ecualizador
+                      {tr("Abrir ecualizador", "Open equalizer")}
                     </span>
                   </button>
                 </div>
               {:else if block === "deEsser"}
                 {@render toggle(s.deess, "De-esser", (on) => update({ deess: on }))}
                 <div class="name">
-                  {BLOCK_TEXT.deEsser.name}<small>{BLOCK_TEXT.deEsser.detail}</small>
+                  {blockText("deEsser").name}<small>{blockText("deEsser").detail}</small>
                 </div>
                 <div class="controls">
                   <VozRange
                     value={s.deessAmount}
                     min={0}
                     max={100}
-                    label="Fuerza del de-esser"
+                    label={tr("Fuerza del de-esser", "De-esser strength")}
                     valueText="{s.deessAmount} %"
                     onchange={(v) => update({ deessAmount: v })}
                   />
                   <span class="value">{s.deessAmount} %</span>
-                  {@render act(meters?.deessDb, s.deess, 'Cuánto está bajando las "s" ahora')}
+                  {@render act(meters?.deessDb, s.deess, tr('Cuánto está bajando las "s" ahora', 'How much it is lowering the "s" now'))}
                 </div>
               {:else}
-                {@render toggle(s.level, "Nivelar voz", (on) => update({ level: on }))}
-                <div class="name">{BLOCK_TEXT.level.name}<small>{BLOCK_TEXT.level.detail}</small></div>
+                {@render toggle(s.level, blockText("level").name, (on) => update({ level: on }))}
+                <div class="name">{blockText("level").name}<small>{blockText("level").detail}</small></div>
                 <div class="controls">
                   <VozRange
                     value={s.levelAmount}
                     min={0}
                     max={100}
-                    label="Fuerza de Nivelar voz"
+                    label={tr("Fuerza de Nivelar voz", "Voice leveling strength")}
                     valueText={levelText(s.levelAmount)}
                     onchange={(v) => update({ levelAmount: v })}
                   />
                   <span class="value">{levelText(s.levelAmount)}</span>
-                  {@render act(meters?.levelDb, s.level, "Cuánto está bajando los picos ahora")}
+                  {@render act(meters?.levelDb, s.level, tr("Cuánto está bajando los picos ahora", "How much it is lowering the peaks now"))}
                 </div>
               {/if}
             </div>
             {#if block === "gate"}
               <div class="note">
                 {#if detect?.phase === "listening"}
-                  <span class="listening">Quédate en silencio… {detect.left}</span>
+                  <span class="listening">{tr("Quédate en silencio…", "Stay quiet…")} {detect.left}</span>
                 {:else}
                   <button
                     type="button"
                     class="link"
                     disabled={!meters}
                     title={meters
-                      ? "Escucha 3 segundos sin que hables y pone el umbral justo por encima de tu ruido"
-                      : "Hace falta que llegue audio del micrófono"}
+                      ? tr("Escucha 3 segundos sin que hables y pone el umbral justo por encima de tu ruido", "Listens for 3 seconds while you're quiet and puts the threshold just above your noise")
+                      : tr("Hace falta que llegue audio del micrófono", "Needs audio coming from the microphone")}
                     onclick={detectNoise}
                   >
-                    Detectar mi ruido
+                    {tr("Detectar mi ruido", "Detect my noise")}
                   </button>
                   {#if detect?.phase === "done"}
                     <span class="hint">
-                      Tu ruido: {dbText(detect.noise)} → umbral {dbText(detect.threshold)}
+                      {tr("Tu ruido:", "Your noise:")} {dbText(detect.noise)} → {tr("umbral", "threshold")} {dbText(detect.threshold)}
                     </span>
                   {/if}
                 {/if}
@@ -590,25 +608,25 @@
             {#if block === "gate" && advanced && open.gate}
               <div class="details">
                 <label>
-                  Abre en
+                  {tr("Abre en", "Opens in")}
                   <VozRange
                     value={s.gateOpenMs}
                     min={1}
                     max={50}
-                    label="Tiempo de apertura de la puerta"
+                    label={tr("Tiempo de apertura de la puerta", "Gate opening time")}
                     valueText="{s.gateOpenMs} ms"
                     onchange={(v) => update({ gateOpenMs: v })}
                   />
                   <span>{s.gateOpenMs} ms</span>
                 </label>
                 <label>
-                  Cierra en
+                  {tr("Cierra en", "Closes in")}
                   <VozRange
                     value={s.gateCloseMs}
                     min={20}
                     max={1000}
                     step={10}
-                    label="Tiempo de cierre de la puerta"
+                    label={tr("Tiempo de cierre de la puerta", "Gate closing time")}
                     valueText="{s.gateCloseMs} ms"
                     onchange={(v) => update({ gateCloseMs: v })}
                   />
@@ -623,25 +641,25 @@
         <section class="card" class:off={!s.gain}>
           <div class="row">
             <span class="grip"></span>
-            {@render toggle(s.gain, "Ganancia", (on) => update({ gain: on }))}
-            <div class="name">Ganancia<small>Nivel final</small></div>
+            {@render toggle(s.gain, tr("Ganancia", "Gain"), (on) => update({ gain: on }))}
+            <div class="name">{tr("Ganancia", "Gain")}<small>{tr("Nivel final", "Final level")}</small></div>
             <div class="controls">
-              <div class="seg small" role="group" aria-label="Modo de la ganancia">
+              <div class="seg small" role="group" aria-label={tr("Modo de la ganancia", "Gain mode")}>
                 <button
                   type="button"
                   aria-pressed={!s.gainAuto}
                   onclick={() => update({ gainAuto: false })}
                 >
-                  Manual
+                  {tr("Manual", "Manual")}
                 </button>
                 <button type="button" aria-pressed={s.gainAuto} onclick={() => update({ gainAuto: true })}>
-                  Automática
+                  {tr("Automática", "Automatic")}
                 </button>
               </div>
               {#if s.gainAuto}
                 <span class="hint">
-                  objetivo {dbText(-s.gainTarget)}{#if meters && s.gain}
-                    · ahora {dbText(Math.round(meters.gainDb * 10) / 10)}{/if}
+                  {tr("objetivo", "target")} {dbText(-s.gainTarget)}{#if meters && s.gain}
+                    · {tr("ahora", "now")} {dbText(Math.round(meters.gainDb * 10) / 10)}{/if}
                 </span>
               {:else}
                 <VozRange
@@ -649,7 +667,7 @@
                   min={-12}
                   max={24}
                   step={0.5}
-                  label="Ganancia manual"
+                  label={tr("Ganancia manual", "Manual gain")}
                   valueText={dbText(s.gainDb / 10)}
                   onchange={(v) => update({ gainDb: Math.round(v * 10) })}
                 />
@@ -661,12 +679,12 @@
           {#if advanced && s.gainAuto && open.gain}
             <div class="details">
               <label>
-                Objetivo
+                {tr("Objetivo", "Target")}
                 <VozRange
                   value={-s.gainTarget}
                   min={-30}
                   max={-10}
-                  label="Nivel objetivo de la ganancia automática"
+                  label={tr("Nivel objetivo de la ganancia automática", "Automatic gain target level")}
                   valueText={dbText(-s.gainTarget)}
                   onchange={(v) => update({ gainTarget: -v })}
                 />
@@ -681,12 +699,12 @@
           <div class="row">
             <span class="grip"></span>
             <span class="lock"><Icon name="lock" size={15} /></span>
-            <div class="name">Limitador<small>Nunca satura</small></div>
+            <div class="name">{tr("Limitador", "Limiter")}<small>{tr("Nunca satura", "Never clips")}</small></div>
             <div class="controls">
-              <span class="hint">Siempre activo al final</span>
+              <span class="hint">{tr("Siempre activo al final", "Always on at the end")}</span>
               {#if meters}
                 <span class="gate-state" class:closed={meters.limiterDb >= 0.5}>
-                  {meters.limiterDb >= 0.5 ? "Actuando" : "En espera"}
+                  {meters.limiterDb >= 0.5 ? tr("Actuando", "Working") : tr("En espera", "Idle")}
                 </span>
               {/if}
             </div>
@@ -696,23 +714,23 @@
     {/if}
 
     <footer>
-      <span class="privacy">Mixer no graba ni guarda tu voz: la procesa al vuelo.</span>
+      <span class="privacy">{tr("Mixer no graba ni guarda tu voz: la procesa al vuelo.", "Mixer doesn't record or save your voice: it processes it on the fly.")}</span>
       {#if advanced && settings && settings.order.join() !== RECOMMENDED.join()}
         <button type="button" class="tool" onclick={() => update({ order: [...RECOMMENDED] })}>
-          Orden recomendado
+          {tr("Orden recomendado", "Recommended order")}
         </button>
       {/if}
       {#if mixer.vozRemoving}
-        <span class="hint">Quitando…</span>
+        <span class="hint">{tr("Quitando…", "Removing…")}</span>
       {:else if confirmRemove}
         <span class="confirm">
-          ¿Quitar de este micrófono?
-          <button type="button" class="tool" onclick={() => (confirmRemove = false)}>No</button>
-          <button type="button" class="tool danger" onclick={remove}>Quitar</button>
+          {tr("¿Quitar de este micrófono?", "Remove from this microphone?")}
+          <button type="button" class="tool" onclick={() => (confirmRemove = false)}>{tr("No", "No")}</button>
+          <button type="button" class="tool danger" onclick={remove}>{tr("Quitar", "Remove")}</button>
         </span>
       {:else}
         <button type="button" class="link danger" onclick={() => (confirmRemove = true)}>
-          Quitar de este micrófono…
+          {tr("Quitar de este micrófono…", "Remove from this microphone…")}
         </button>
       {/if}
     </footer>

@@ -7,6 +7,7 @@
 use tauri::{Manager, State};
 
 use crate::engine::{EngineHandle, Reply, Request};
+use crate::{tr, trf};
 use crate::state::ChannelPatch;
 
 /// Lista de comandos para el manifiesto de permisos (build.rs la repite).
@@ -71,7 +72,7 @@ async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
     let requester = engine.requester();
     tauri::async_runtime::spawn_blocking(move || requester.request(request))
         .await
-        .map_err(|_| "El motor de audio no respondió.".to_string())?
+        .map_err(|_| tr!("El motor de audio no respondió.", "The audio engine didn't respond.").to_string())?
 }
 
 #[tauri::command]
@@ -244,7 +245,7 @@ async fn voz_mic(engine: &State<'_, EngineHandle>) -> Result<String, String> {
     target
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| "No hay ningún micrófono.".to_string())
+        .ok_or_else(|| tr!("No hay ningún micrófono.", "There's no microphone.").to_string())
 }
 
 /// "Mejorar voz": todos los ajustes del micrófono predeterminado (panel).
@@ -297,7 +298,11 @@ pub async fn set_voz_settings(
     let mic = voz_mic(&engine).await?;
     crate::voz::set_settings(&mic, &settings).map_err(|e| {
         crate::logs::warn(&format!("Mejorar voz: {e}"));
-        "No se pudieron guardar los ajustes de Mejorar voz.".to_string()
+        tr!(
+            "No se pudieron guardar los ajustes de Mejorar voz.",
+            "Couldn't save the Enhance voice settings.",
+        )
+        .to_string()
     })?;
     // La tarjeta de la columna muestra un resumen.
     call(engine, Request::EmitMic).await
@@ -325,8 +330,14 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
 
     let requester = engine.requester();
     let (feature, device) = match target {
-        SetupTarget::Mic => ("Mejorar voz", "Este micrófono"),
-        SetupTarget::Output(_) => ("Mejorar sonido", "Esta salida"),
+        SetupTarget::Mic => (
+            tr!("Mejorar voz", "Enhance voice"),
+            tr!("Este micrófono", "This microphone"),
+        ),
+        SetupTarget::Output(_) => (
+            tr!("Mejorar sonido", "Enhance sound"),
+            tr!("Esta salida", "This output"),
+        ),
     };
     let args = match &target {
         SetupTarget::Mic => {
@@ -335,7 +346,7 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
                 SetupTask::Install => voz::install_args(&mic),
                 SetupTask::Remove => voz::remove_args(&mic),
             }
-            .ok_or("Micrófono no válido.")?
+            .ok_or(tr!("Micrófono no válido.", "Invalid microphone."))?
         }
         SetupTarget::Output(id) => {
             check_output(&engine, id).await?;
@@ -343,7 +354,7 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
                 SetupTask::Install => crate::sound::install_args(id),
                 SetupTask::Remove => crate::sound::remove_args(id),
             }
-            .ok_or("Salida no válida.")?
+            .ok_or(tr!("Salida no válida.", "Invalid output."))?
         }
     };
     // Leer y comprobar el ayudante (varios MB) fuera del hilo de comandos.
@@ -353,33 +364,43 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
         Ok::<_, String>(elevate::run(&setup.path, &args))
     })
     .await
-    .map_err(|_| "El instalador no respondió.".to_string())??;
+    .map_err(|_| tr!("El instalador no respondió.", "The installer didn't respond.").to_string())??;
     // Pase lo que pase, la tarjeta muestra el estado real.
     if matches!(target, SetupTarget::Mic) {
         let _ =
             tauri::async_runtime::spawn_blocking(move || requester.request(Request::EmitMic)).await;
     }
     let verb = match task {
-        SetupTask::Install => "instalar",
-        SetupTask::Remove => "quitar",
+        SetupTask::Install => tr!("instalar", "install"),
+        SetupTask::Remove => tr!("quitar", "remove"),
     };
+    let device_lc = device.to_lowercase();
     match outcome {
         Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
-        Ok(Elevated::Cancelled) => Err("Cancelado: no se cambió nada.".into()),
-        Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(format!(
-            "{device} ya trae un efecto de audio de otro programa en el mismo sitio y {feature} todavía no puede convivir con él. No se cambió nada."
+        Ok(Elevated::Cancelled) => {
+            Err(tr!("Cancelado: no se cambió nada.", "Cancelled: nothing was changed.").into())
+        }
+        Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(trf!(
+            "{device} ya trae un efecto de audio de otro programa en el mismo sitio y {feature} todavía no puede convivir con él. No se cambió nada.",
+            "{device} already has an audio effect from another program in the same place, and {feature} can't coexist with it yet. Nothing was changed."
         )),
-        Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => Err(format!(
-            "Windows no cargó {feature} en {}. Quedó como estaba.",
-            device.to_lowercase()
+        Ok(Elevated::Exited(voz::SETUP_NOT_LOADED)) => Err(trf!(
+            "Windows no cargó {feature} en {device_lc}. Quedó como estaba.",
+            "Windows didn't load {feature} on {device_lc}. It was left as it was."
         )),
         Ok(Elevated::Exited(code)) => {
             crate::logs::warn(&format!("{feature}: el ayudante ({verb}) terminó con {code}"));
-            Err(format!("No se pudo {verb} {feature}. Quedó como estaba."))
+            Err(trf!(
+                "No se pudo {verb} {feature}. Quedó como estaba.",
+                "Couldn't {verb} {feature}. It was left as it was."
+            ))
         }
         Err(e) => {
             crate::logs::warn(&format!("{feature}: {e}"));
-            Err(format!("No se pudo abrir el instalador de {feature}."))
+            Err(trf!(
+                "No se pudo abrir el instalador de {feature}.",
+                "Couldn't open the {feature} installer."
+            ))
         }
     }
 }
@@ -446,7 +467,11 @@ pub async fn set_sound_settings(
     check_output(&engine, &device_id).await?;
     crate::sound::set_settings(&device_id, &settings).map_err(|e| {
         crate::logs::warn(&format!("Mejorar sonido: {e}"));
-        "No se pudieron guardar los ajustes de Mejorar sonido.".to_string()
+        tr!(
+            "No se pudieron guardar los ajustes de Mejorar sonido.",
+            "Couldn't save the Enhance sound settings.",
+        )
+        .to_string()
     })?;
     Ok(serde_json::Value::Null)
 }

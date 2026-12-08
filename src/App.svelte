@@ -1,6 +1,7 @@
 <script lang="ts">
   // Mezclador: columna Micrófono, columna Maestro (con las apps sin asignar)
   // y una por canal.
+  import { tr } from "./lib/i18n.svelte";
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import ChannelEditor from "./lib/ChannelEditor.svelte";
@@ -114,14 +115,19 @@
         {#if data.devices.length === 0}
           <div class="warning" role="status">
             <Icon name="warning" size={15} />
-            <span>No hay salidas de audio conectadas. Conecta unos altavoces o auriculares.</span>
+            <span>
+              {tr(
+                "No hay salidas de audio conectadas. Conecta unos altavoces o auriculares.",
+                "No audio outputs connected. Plug in speakers or headphones.",
+              )}
+            </span>
           </div>
         {/if}
         {#each data.warnings as warning, i (i)}
           <div class="warning" role="status">
             <Icon name="warning" size={15} />
             <span>{warning}</span>
-            <button type="button" aria-label="Cerrar aviso" onclick={() => mixer.dismissWarning(i)}>
+            <button type="button" aria-label={tr("Cerrar aviso", "Close notice")} onclick={() => mixer.dismissWarning(i)}>
               <Icon name="close" size={14} />
             </button>
           </div>
@@ -136,8 +142,8 @@
         <button
           type="button"
           class="scroll-hint left"
-          title="Ir al principio"
-          aria-label="Ir al principio"
+          title={tr("Ir al principio", "Go to the start")}
+          aria-label={tr("Ir al principio", "Go to the start")}
           onclick={() => scrollToEdge(false)}
         >
           <Icon name="chevron" size={18} />
@@ -147,8 +153,8 @@
         <button
           type="button"
           class="scroll-hint right"
-          title="Hay más canales: ir al final"
-          aria-label="Hay más canales: ir al final"
+          title={tr("Hay más canales: ir al final", "More channels: go to the end")}
+          aria-label={tr("Hay más canales: ir al final", "More channels: go to the end")}
           onclick={() => scrollToEdge(true)}
         >
           <Icon name="chevron" size={18} />
@@ -158,7 +164,7 @@
       <MicColumn />
 
       <Column
-        title="Maestro"
+        title={tr("Maestro", "Master")}
         icon="sliders"
         color={MASTER_COLOR}
         volume={data.master.volume ?? 0}
@@ -166,10 +172,10 @@
         level={mixer.levels.master}
         inactive={data.master.volume === null}
         zone={UNASSIGNED}
-        zoneTitle="Sin asignar"
+        zoneTitle={tr("Sin asignar", "Unassigned")}
         emptyText={unassigned.silent.length > 0
-          ? "Ninguna app sin asignar está sonando"
-          : "Aquí aparecen las apps cuando reproducen sonido"}
+          ? tr("Ninguna app sin asignar está sonando", "No unassigned app is playing")
+          : tr("Aquí aparecen las apps cuando reproducen sonido", "Apps show up here when they play sound")}
         apps={unassigned.shown}
         onvolume={(v) => mixer.setMasterVolume(v)}
         onmute={() => mixer.toggleMasterMute()}
@@ -182,11 +188,11 @@
               title={unassigned.silent.map((a) => a.name).join(", ")}
               onclick={() => (mixer.showSilent = true)}
             >
-              +{unassigned.silent.length} en silencio
+              +{unassigned.silent.length} {tr("en silencio", "silent")}
             </button>
           {:else if mixer.showSilent}
             <button type="button" class="silent-toggle" onclick={() => (mixer.showSilent = false)}>
-              Ocultar las que no suenan
+              {tr("Ocultar las que no suenan", "Hide the silent ones")}
             </button>
           {/if}
         {/snippet}
@@ -197,12 +203,21 @@
             class="default-device"
             title={!available
               ? output
-                ? `Windows no deja leer el volumen de ${output}`
-                : "No hay ninguna salida de audio predeterminada"
-              : `Volumen de Windows de la salida predeterminada${output ? `: ${output}` : ""}. Los canales con otra salida no cambian con el Maestro.`}
+                ? tr(`Windows no deja leer el volumen de ${output}`, `Windows won't let Mixer read the volume of ${output}`)
+                : tr("No hay ninguna salida de audio predeterminada", "There is no default audio output")
+              : tr(
+                  `Volumen de Windows de la salida predeterminada${output ? `: ${output}` : ""}. Los canales con otra salida no cambian con el Maestro.`,
+                  `Windows volume of the default output${output ? `: ${output}` : ""}. Channels on another output don't change with the Master.`,
+                )}
           >
             <Icon name={available ? "windows" : "warning"} size={15} />
-            <span>{output ? shortDeviceName(output) : available ? "Salida predeterminada" : "Sin salida"}</span>
+            <span>
+              {output
+                ? shortDeviceName(output)
+                : available
+                  ? tr("Salida predeterminada", "Default output")
+                  : tr("Sin salida", "No output")}
+            </span>
           </div>
         {/snippet}
       </Column>
@@ -217,7 +232,7 @@
           muted={channel.muted}
           level={mixer.levels.channels[channel.id] ?? 0}
           zone={channel.id}
-          zoneTitle="Aplicaciones"
+          zoneTitle={tr("Aplicaciones", "Apps")}
           apps={mixer.appsIn(channel.id)}
           onvolume={(v) => mixer.setChannelVolume(channel.id, v)}
           onmute={() => mixer.toggleChannelMute(channel.id)}
@@ -243,17 +258,19 @@
           type="button"
           class="add"
           disabled={!mixer.canAddChannel() || mixer.creating}
-          title={mixer.canAddChannel() ? "Añadir canal" : `Máximo ${MAX_CHANNELS} canales`}
+          title={mixer.canAddChannel()
+            ? tr("Añadir canal", "Add channel")
+            : tr(`Máximo ${MAX_CHANNELS} canales`, `At most ${MAX_CHANNELS} channels`)}
           onclick={addChannel}
         >
           <Icon name="plus" size={18} />
-          <span class="add-label">Añadir canal</span>
+          <span class="add-label">{tr("Añadir canal", "Add channel")}</span>
         </button>
         <button
           type="button"
           class="settings"
-          title="Configuración"
-          aria-label="Configuración"
+          title={tr("Configuración", "Settings")}
+          aria-label={tr("Configuración", "Settings")}
           onclick={() => (mixer.settingsOpen = true)}
         >
           <Icon name="gear" size={18} />
@@ -280,9 +297,9 @@
     {/if}
   </div>
 {:else if mixer.loadError}
-  <p class="status">No se pudo cargar el mezclador: {mixer.loadError}</p>
+  <p class="status">{tr("No se pudo cargar el mezclador:", "Couldn't load the mixer:")} {mixer.loadError}</p>
 {:else}
-  <p class="status">Cargando…</p>
+  <p class="status">{tr("Cargando…", "Loading…")}</p>
 {/if}
 
 <DragLayer />
@@ -290,7 +307,7 @@
 {#if mixer.error}
   <div class="toast" role="alert">
     <span>{mixer.error}</span>
-    <button type="button" aria-label="Cerrar" onclick={() => mixer.dismissError()}>
+    <button type="button" aria-label={tr("Cerrar", "Close")} onclick={() => mixer.dismissError()}>
       <Icon name="close" size={14} />
     </button>
   </div>

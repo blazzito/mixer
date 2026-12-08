@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::audio::ComThread;
 use crate::audio::beep;
 use crate::appkind;
+use crate::tr;
 use crate::audio::device_policy::{self, DevicePolicy};
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
 use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream};
@@ -61,23 +62,73 @@ const IGNORED_EXES: [&str; 1] = ["audiodg.exe"];
 /// devuelven al predeterminado y al 100 %: al cambiar de dispositivo, Windows
 /// le crea una sesión nueva con el volumen que recordaba (p. ej. el 30 % del canal).
 const RELEASE_GRACE: Duration = Duration::from_secs(10);
-const MIC_POLICY_UNAVAILABLE: &str =
-    "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
-const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
-const NO_MIC: &str = "No hay ningún micrófono conectado.";
-const DEVICE_POLICY_UNAVAILABLE: &str =
-    "Windows no permite habilitar ni deshabilitar dispositivos en este equipo.";
-const DEVICE_ENABLE_FAILED: &str = "Windows no dejó habilitar o deshabilitar el dispositivo.";
-const VOZ_CHANGE_FAILED: &str = "No se pudo cambiar Mejorar voz.";
-const DIAL_FAILED: &str =
-    "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.";
-const MIC_HOTKEY_FAILED: &str =
-    "Windows no dejó registrar ese atajo: otra app ya usa esa combinación.";
-const NO_OUTPUT: &str = "No hay ninguna salida de audio predeterminada.";
-const MASTER_CHANGE_FAILED: &str =
-    "Windows no dejó cambiar el volumen de la salida predeterminada.";
+fn mic_policy_unavailable() -> &'static str {
+    tr!(
+        "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.",
+        "Windows doesn't allow changing the microphone or \"Listen to this device\" on this PC.",
+    )
+}
+fn mic_change_failed() -> &'static str {
+    tr!(
+        "Windows no dejó hacer el cambio en el micrófono.",
+        "Windows didn't allow the microphone change.",
+    )
+}
+fn no_mic() -> &'static str {
+    tr!(
+        "No hay ningún micrófono conectado.",
+        "No microphone connected.",
+    )
+}
+fn device_policy_unavailable() -> &'static str {
+    tr!(
+        "Windows no permite habilitar ni deshabilitar dispositivos en este equipo.",
+        "Windows doesn't allow enabling or disabling devices on this PC.",
+    )
+}
+fn device_enable_failed() -> &'static str {
+    tr!(
+        "Windows no dejó habilitar o deshabilitar el dispositivo.",
+        "Windows didn't allow enabling or disabling the device.",
+    )
+}
+fn voz_change_failed() -> &'static str {
+    tr!(
+        "No se pudo cambiar Mejorar voz.",
+        "Couldn't change Enhance voice.",
+    )
+}
+fn dial_failed() -> &'static str {
+    tr!(
+        "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.",
+        "Windows didn't let Mixer take the volume keys: the dial keeps moving the Master.",
+    )
+}
+fn mic_hotkey_failed() -> &'static str {
+    tr!(
+        "Windows no dejó registrar ese atajo: otra app ya usa esa combinación.",
+        "Windows didn't allow registering that shortcut: another app already uses that combination.",
+    )
+}
+fn no_output() -> &'static str {
+    tr!(
+        "No hay ninguna salida de audio predeterminada.",
+        "There is no default audio output.",
+    )
+}
+fn master_change_failed() -> &'static str {
+    tr!(
+        "Windows no dejó cambiar el volumen de la salida predeterminada.",
+        "Windows didn't allow changing the volume of the default output.",
+    )
+}
 /// Aviso si Windows no deja devolver las apps a su salida predeterminada.
-const RESET_ROUTES_FAILED: &str = "No se pudo devolver todas las apps al dispositivo predeterminado de Windows. Puedes hacerlo desde Configuración > Sonido > Mezclador de volumen.";
+fn reset_routes_failed() -> &'static str {
+    tr!(
+        "No se pudo devolver todas las apps al dispositivo predeterminado de Windows. Puedes hacerlo desde Configuración > Sonido > Mezclador de volumen.",
+        "Couldn't send every app back to the Windows default device. You can do it from Settings > Sound > Volume mixer.",
+    )
+}
 
 /// Nombres de los eventos que recibe la interfaz.
 pub mod events {
@@ -323,10 +374,10 @@ impl Requester {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.0
             .send(Msg::Request(request, reply_tx))
-            .map_err(|_| "El motor de audio no está disponible.".to_string())?;
+            .map_err(|_| tr!("El motor de audio no está disponible.", "The audio engine isn't available.").to_string())?;
         reply_rx
             .recv_timeout(REPLY_TIMEOUT)
-            .map_err(|_| "El motor de audio no respondió.".to_string())?
+            .map_err(|_| tr!("El motor de audio no respondió.", "The audio engine didn't respond.").to_string())?
     }
 }
 
@@ -371,7 +422,11 @@ fn serve_unavailable(rx: &Receiver<Msg>) {
     while let Ok(msg) = rx.recv() {
         match msg {
             Msg::Request(_, reply) => {
-                let _ = reply.send(Err("El audio de Windows no está disponible.".into()));
+                let _ = reply.send(Err(tr!(
+                    "El audio de Windows no está disponible.",
+                    "Windows audio isn't available."
+                )
+                .into()));
             }
             Msg::Audio(_) => {}
             Msg::Shutdown => return,
@@ -418,6 +473,8 @@ struct StateView<'a> {
     default_device_id: Option<&'a str>,
     apps: &'a [AppView],
     settings: &'a Settings,
+    /// Idioma en uso ("es" o "en"; con "Automático", ya resuelto).
+    language: &'static str,
     /// Novedades de esta versión si se abre por primera vez tras actualizar.
     update_notes: Option<NotesView>,
     /// Canal que mueve el dial (las teclas de volumen), si hay uno.
@@ -621,7 +678,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Err(e) => {
                 logs::warn(&e.to_string());
                 warnings.push(
-                    "Windows no permite cambiar la salida por aplicación en este equipo. Los volúmenes sí funcionan."
+                    tr!(
+                        "Windows no permite cambiar la salida por aplicación en este equipo. Los volúmenes sí funcionan.",
+                        "Windows doesn't allow changing the output per app on this PC. Volumes still work."
+                    )
                         .into(),
                 );
                 None
@@ -635,7 +695,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
         let mut engine = Self {
             ui,
             store,
-            config: loaded.config,
+            config: {
+                // El idioma elegido, antes de que nada muestre textos.
+                crate::i18n::set(loaded.config.settings.language);
+                loaded.config
+            },
             warnings,
             sink,
             devices,
@@ -1153,7 +1217,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 let policy = self
                     .device_policy
                     .as_ref()
-                    .ok_or(ConfigError::Audio(MIC_POLICY_UNAVAILABLE))?;
+                    .ok_or(ConfigError::Audio(mic_policy_unavailable()))?;
                 // El de comunicaciones solo se cambia si era el mismo que el
                 // predeterminado: si el usuario eligió otro para llamadas, se respeta.
                 let console = self.devices.default_input_id().ok().flatten();
@@ -1167,7 +1231,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.emit_mic();
                 result.map_err(|e| {
                     logs::warn(&format!("No se pudo cambiar el micrófono: {e}"));
-                    ConfigError::Audio(MIC_CHANGE_FAILED)
+                    ConfigError::Audio(mic_change_failed())
                 })?;
                 return Ok(self.mic_json());
             }
@@ -1216,7 +1280,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 let policy = self
                     .device_policy
                     .as_ref()
-                    .ok_or(ConfigError::Audio(DEVICE_POLICY_UNAVAILABLE))?;
+                    .ok_or(ConfigError::Audio(device_policy_unavailable()))?;
                 let result = policy.set_enabled(&device_id, enabled);
                 // Windows también avisa (OnDeviceStateChanged), pero así la
                 // lista cambia ya, sin esperar al siguiente lote.
@@ -1225,7 +1289,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.emit_mic();
                 result.map_err(|e| {
                     logs::warn(&format!("No se pudo habilitar/deshabilitar {device_id}: {e}"));
-                    ConfigError::Audio(DEVICE_ENABLE_FAILED)
+                    ConfigError::Audio(device_enable_failed())
                 })?;
                 return Ok(Value::Null);
             }
@@ -1233,11 +1297,11 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 let policy = self
                     .device_policy
                     .as_ref()
-                    .ok_or(ConfigError::Audio(MIC_POLICY_UNAVAILABLE))?;
-                let mic = self.mic.as_mut().ok_or(ConfigError::Audio(NO_MIC))?;
+                    .ok_or(ConfigError::Audio(mic_policy_unavailable()))?;
+                let mic = self.mic.as_mut().ok_or(ConfigError::Audio(no_mic()))?;
                 policy.set_listen(&mic.endpoint.id, enabled).map_err(|e| {
                     logs::warn(&format!("No se pudo cambiar \"Escuchar\": {e}"));
-                    ConfigError::Audio(MIC_CHANGE_FAILED)
+                    ConfigError::Audio(mic_change_failed())
                 })?;
                 mic.listen = device_policy::listen(&mic.endpoint).unwrap_or(enabled);
                 // El eco de Windows pudo emitir un valor intermedio: el último manda.
@@ -1245,16 +1309,16 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 return Ok(Value::Null);
             }
             Request::SetVozEnabled { enabled } => {
-                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(NO_MIC))?;
+                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(no_mic()))?;
                 voz::set_enabled(&mic.endpoint.id, enabled).map_err(|e| {
                     logs::warn(&format!("Mejorar voz: {e}"));
-                    ConfigError::Audio(VOZ_CHANGE_FAILED)
+                    ConfigError::Audio(voz_change_failed())
                 })?;
                 self.emit_mic();
                 return Ok(Value::Null);
             }
             Request::VozInstallTarget => {
-                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(NO_MIC))?;
+                let mic = self.mic.as_ref().ok_or(ConfigError::Audio(no_mic()))?;
                 return Ok(Value::String(mic.endpoint.id.clone()));
             }
             Request::EmitMic => {
@@ -1287,13 +1351,13 @@ impl<'com, U: UiSink> Engine<'com, U> {
         let volume = self
             .mic
             .as_ref()
-            .ok_or(ConfigError::Audio(NO_MIC))?
+            .ok_or(ConfigError::Audio(no_mic()))?
             .volume
             .as_ref()
-            .ok_or(ConfigError::Audio(MIC_CHANGE_FAILED))?;
+            .ok_or(ConfigError::Audio(mic_change_failed()))?;
         change(volume).map_err(|e| {
             logs::warn(&format!("No se pudo cambiar el volumen del micrófono: {e}"));
-            ConfigError::Audio(MIC_CHANGE_FAILED)
+            ConfigError::Audio(mic_change_failed())
         })
     }
 
@@ -1315,7 +1379,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             }
             Err(e) => {
                 logs::warn(&e);
-                Err(ConfigError::Audio(DIAL_FAILED))
+                Err(ConfigError::Audio(dial_failed()))
             }
         }
     }
@@ -1345,7 +1409,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             }
             Err(e) => {
                 logs::warn(&e);
-                Err(ConfigError::Audio(MIC_HOTKEY_FAILED))
+                Err(ConfigError::Audio(mic_hotkey_failed()))
             }
         }
     }
@@ -1466,10 +1530,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
         &self,
         change: impl FnOnce(&EndpointVolume<'com>) -> crate::audio::AudioResult<()>,
     ) -> Result<(), ConfigError> {
-        let master = self.master.as_ref().ok_or(ConfigError::Audio(NO_OUTPUT))?;
+        let master = self.master.as_ref().ok_or(ConfigError::Audio(no_output()))?;
         change(&master.volume).map_err(|e| {
             logs::warn(&format!("No se pudo cambiar el volumen de la salida: {e}"));
-            ConfigError::Audio(MASTER_CHANGE_FAILED)
+            ConfigError::Audio(master_change_failed())
         })
     }
 
@@ -1496,7 +1560,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             && let Err(e) = policy.clear_all()
         {
             logs::warn(&format!("No se pudo restablecer las salidas por app: {e}"));
-            let warning = RESET_ROUTES_FAILED.to_owned();
+            let warning = reset_routes_failed().to_owned();
             if !self.warnings.contains(&warning) {
                 self.warnings.push(warning);
             }
@@ -2214,6 +2278,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
+            language: crate::i18n::code(),
             // El atajo del micrófono, solo si quedó registrado.
             mic_hotkey: self.config.mic_hotkey.filter(|_| self.mic_hotkey.is_some()),
             // Solo si las teclas se registraron: si Windows no lo dejó al

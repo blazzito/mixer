@@ -3,6 +3,7 @@
   // nombre, volumen y silencio, nada más. Comparte el store con la ventana
   // grande; Rust lo coloca junto a la bandeja y lo oculta al perder el foco.
 
+  import { tr } from "./lib/i18n.svelte";
   import { onMount, tick } from "svelte";
   import { api, events } from "./lib/api";
   import Icon from "./lib/Icon.svelte";
@@ -56,12 +57,14 @@
 <div class="mini" bind:this={root}>
   <header>
     <span class="title">Mixer</span>
-    <button type="button" class="link" onclick={() => api.miniOpenMain()}>Abrir Mixer</button>
+    <button type="button" class="link" onclick={() => api.miniOpenMain()}>
+      {tr("Abrir Mixer", "Open Mixer")}
+    </button>
     <button
       type="button"
       class="close"
-      title="Cerrar"
-      aria-label="Cerrar"
+      title={tr("Cerrar", "Close")}
+      aria-label={tr("Cerrar", "Close")}
       onclick={() => api.miniClose()}
     >
       <Icon name="close" size={12} />
@@ -71,14 +74,14 @@
   {#if data && master}
     <div class="strips">
       <div class="strip master" class:inactive={master.volume === null}>
-        <span class="name" style:color={MASTER_COLOR}>Maestro</span>
+        <span class="name" style:color={MASTER_COLOR}>{tr("Maestro", "Master")}</span>
         <span class="pct">{master.volume === null ? "—" : percent(master.volume)}</span>
         <div class="slider">
           <VSlider
             value={master.volume ?? 0}
             color={MASTER_COLOR}
             muted={master.muted}
-            label="Volumen del Maestro"
+            label={tr("Volumen del Maestro", "Master volume")}
             onchange={(v) => mixer.setMasterVolume(v)}
           />
         </div>
@@ -87,8 +90,10 @@
           class="mute"
           class:on={master.muted}
           disabled={master.volume === null}
-          title={master.muted ? "Quitar silencio" : "Silenciar"}
-          aria-label={master.muted ? "Quitar silencio al Maestro" : "Silenciar el Maestro"}
+          title={master.muted ? tr("Quitar silencio", "Unmute") : tr("Silenciar", "Mute")}
+          aria-label={master.muted
+            ? tr("Quitar silencio al Maestro", "Unmute the Master")
+            : tr("Silenciar el Maestro", "Mute the Master")}
           aria-pressed={master.muted}
           onclick={() => mixer.toggleMasterMute()}
         >
@@ -105,7 +110,7 @@
               value={channel.volume}
               color={channel.color}
               muted={channel.muted}
-              label="Volumen de {channel.name}"
+              label={tr(`Volumen de ${channel.name}`, `${channel.name} volume`)}
               onchange={(v) => mixer.setChannelVolume(channel.id, v)}
             />
           </div>
@@ -113,10 +118,10 @@
             type="button"
             class="mute"
             class:on={channel.muted}
-            title={channel.muted ? "Quitar silencio" : "Silenciar"}
+            title={channel.muted ? tr("Quitar silencio", "Unmute") : tr("Silenciar", "Mute")}
             aria-label={channel.muted
-              ? `Quitar silencio a ${channel.name}`
-              : `Silenciar ${channel.name}`}
+              ? tr(`Quitar silencio a ${channel.name}`, `Unmute ${channel.name}`)
+              : tr(`Silenciar ${channel.name}`, `Mute ${channel.name}`)}
             aria-pressed={channel.muted}
             onclick={() => mixer.toggleChannelMute(channel.id)}
           >

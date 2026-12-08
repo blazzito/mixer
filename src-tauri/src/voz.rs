@@ -16,6 +16,7 @@ use voz_dsp::ids;
 use voz_dsp::settings::{BANDS, Band, Block};
 use voz_dsp::{Settings, Shape};
 use windows_registry::LOCAL_MACHINE;
+use crate::{tr, trf};
 
 const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
 /// Donde el ayudante pone el efecto (moderno, clásico o en lista).
@@ -142,7 +143,11 @@ fn installed(endpoint_id: &str) -> bool {
 /// Enciende o apaga el efecto en ese micrófono (en vivo, sin administrador).
 pub fn set_enabled(endpoint_id: &str, enabled: bool) -> Result<(), String> {
     if !installed(endpoint_id) {
-        return Err("Mejorar voz no está instalado en este micrófono".into());
+        return Err(tr!(
+            "Mejorar voz no está instalado en este micrófono",
+            "Enhance voice isn't installed on this microphone"
+        )
+        .into());
     }
     let path = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
     LOCAL_MACHINE
@@ -171,20 +176,36 @@ pub fn verified_setup() -> Result<VerifiedSetup, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
 
-    let path = setup_exe().ok_or("Falta el instalador de Mejorar voz.")?;
+    let path = setup_exe().ok_or(tr!(
+        "Falta el instalador de Mejorar voz.",
+        "The Enhance voice installer is missing."
+    ))?;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(&path)
-        .map_err(|e| format!("No se pudo abrir el instalador de Mejorar voz: {e}"))?;
+        .map_err(|e| {
+            trf!(
+                "No se pudo abrir el instalador de Mejorar voz: {e}",
+                "Couldn't open the Enhance voice installer: {e}"
+            )
+        })?;
     if !cfg!(debug_assertions) || !SETUP_SHA256.is_empty() {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
-            .map_err(|e| format!("No se pudo leer el instalador de Mejorar voz: {e}"))?;
+            .map_err(|e| {
+                trf!(
+                    "No se pudo leer el instalador de Mejorar voz: {e}",
+                    "Couldn't read the Enhance voice installer: {e}"
+                )
+            })?;
         if !setup_matches(&bytes, SETUP_SHA256) {
             crate::logs::warn("Mejorar voz: el ayudante no coincide con el de esta versión");
-            return Err("El instalador de Mejorar voz no es el que trae Mixer. Vuelve a instalar Mixer."
-                .into());
+            return Err(tr!(
+                "El instalador de Mejorar voz no es el que trae Mixer. Vuelve a instalar Mixer.",
+                "The Enhance voice installer isn't the one that comes with Mixer. Reinstall Mixer."
+            )
+            .into());
         }
     }
     Ok(VerifiedSetup { path, _lock: file })
@@ -474,7 +495,11 @@ impl TryFrom<&VozSettings> for Settings {
 /// Los ajustes del micrófono (si tiene el efecto).
 pub fn settings(endpoint_id: &str) -> Result<VozSettings, String> {
     if !installed(endpoint_id) {
-        return Err("Mejorar voz no está instalado en este micrófono".into());
+        return Err(tr!(
+            "Mejorar voz no está instalado en este micrófono",
+            "Enhance voice isn't installed on this microphone"
+        )
+        .into());
     }
     let key = settings_key(endpoint_id).ok_or("no se pudieron leer los ajustes")?;
     Ok((&Settings::read(|name| key.get_u32(name).ok())).into())
@@ -486,7 +511,11 @@ pub fn settings(endpoint_id: &str) -> Result<VozSettings, String> {
 pub fn set_settings(endpoint_id: &str, new: &VozSettings) -> Result<(), String> {
     let new = Settings::try_from(new)?;
     if !installed(endpoint_id) {
-        return Err("Mejorar voz no está instalado en este micrófono".into());
+        return Err(tr!(
+            "Mejorar voz no está instalado en este micrófono",
+            "Enhance voice isn't installed on this microphone"
+        )
+        .into());
     }
     let path = ids::mic_key(endpoint_id).ok_or("micrófono inválido")?;
     let key = LOCAL_MACHINE
@@ -595,7 +624,13 @@ pub fn meters(endpoint_id: &str) -> Result<Option<MetersView>, String> {
     watch_meters(endpoint_id, &key, &share, || {
         installed(endpoint_id)
             .then_some(())
-            .ok_or_else(|| "Mejorar voz no está instalado en este micrófono".to_string())
+            .ok_or_else(|| {
+                tr!(
+                    "Mejorar voz no está instalado en este micrófono",
+                    "Enhance voice isn't installed on this microphone"
+                )
+                .to_string()
+            })
     })
 }
 

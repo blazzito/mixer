@@ -2,6 +2,7 @@
   // "Buscar actualizaciones…" (bandeja): Rust busca y avisa por eventos; aquí
   // solo se muestra el resultado y se confirma la instalación. Las notas de
   // la versión se muestran como texto, nunca como HTML.
+  import { tr } from "./i18n.svelte";
   import { onMount } from "svelte";
   import { api, events, type UpdateStatus } from "./api";
   import Icon from "./Icon.svelte";
@@ -68,44 +69,46 @@
         </span>
         <h2 id="update-title">
           {#if status.state === "checking"}
-            Buscando actualizaciones…
+            {tr("Buscando actualizaciones…", "Checking for updates…")}
           {:else if status.state === "upToDate"}
-            Mixer está al día
+            {tr("Mixer está al día", "Mixer is up to date")}
           {:else if status.state === "available"}
-            Hay una versión nueva
+            {tr("Hay una versión nueva", "A new version is available")}
           {:else if status.state === "downloading"}
-            Descargando actualización…
+            {tr("Descargando actualización…", "Downloading update…")}
           {:else}
-            No se pudo actualizar
+            {tr("No se pudo actualizar", "Couldn't update")}
           {/if}
         </h2>
       </header>
 
       <div id="update-text" class="body">
         {#if status.state === "checking"}
-          <p>Consultando la última versión publicada en GitHub.</p>
+          <p>{tr("Consultando la última versión publicada en GitHub.", "Looking up the latest version published on GitHub.")}</p>
           <div class="bar indeterminate"><span></span></div>
         {:else if status.state === "upToDate"}
-          <p>Tienes la última versión ({status.current}).</p>
+          <p>{tr(`Tienes la última versión (${status.current}).`, `You have the latest version (${status.current}).`)}</p>
         {:else if status.state === "available"}
           <p>
-            La versión {status.version} está disponible (tienes la {status.current}). Mixer se
-            cerrará, se instalará la nueva versión y se volverá a abrir.
+            {tr(
+              `La versión ${status.version} está disponible (tienes la ${status.current}). Mixer se cerrará, se instalará la nueva versión y se volverá a abrir.`,
+              `Version ${status.version} is available (you have ${status.current}). Mixer will close, install the new version and open again.`,
+            )}
           </p>
           {#if status.notes}
             <pre class="notes">{status.notes}</pre>
           {/if}
         {:else if status.state === "downloading"}
-          <p>Al terminar, Mixer se cerrará para instalarla.</p>
+          <p>{tr("Al terminar, Mixer se cerrará para instalarla.", "When it finishes, Mixer will close to install it.")}</p>
           {#if status.progress === null}
-            <div class="bar indeterminate" role="progressbar" aria-label="Descarga">
+            <div class="bar indeterminate" role="progressbar" aria-label={tr("Descarga", "Download")}>
               <span></span>
             </div>
           {:else}
             <div
               class="bar"
               role="progressbar"
-              aria-label="Descarga"
+              aria-label={tr("Descarga", "Download")}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={status.progress}
@@ -114,10 +117,18 @@
             </div>
           {/if}
         {:else if status.action === "check"}
-          <p>No se pudo consultar si hay versiones nuevas. Revisa tu conexión e inténtalo otra vez.</p>
+          <p>
+            {tr(
+              "No se pudo consultar si hay versiones nuevas. Revisa tu conexión e inténtalo otra vez.",
+              "Couldn't check for new versions. Check your connection and try again.",
+            )}
+          </p>
         {:else}
           <p>
-            No se pudo descargar o verificar la actualización. Mixer sigue con la versión actual.
+            {tr(
+              "No se pudo descargar o verificar la actualización. Mixer sigue con la versión actual.",
+              "Couldn't download or verify the update. Mixer stays on the current version.",
+            )}
           </p>
         {/if}
       </div>
@@ -126,17 +137,17 @@
         <footer>
           {#if status.state === "available"}
             <button type="button" class="secondary" bind:this={firstButton} onclick={close}>
-              Ahora no
+              {tr("Ahora no", "Not now")}
             </button>
-            <button type="button" class="primary" onclick={install}>Actualizar</button>
+            <button type="button" class="primary" onclick={install}>{tr("Actualizar", "Update")}</button>
           {:else if status.state === "error" && status.action === "install"}
             <button type="button" class="secondary" bind:this={firstButton} onclick={close}>
-              Cerrar
+              {tr("Cerrar", "Close")}
             </button>
-            <button type="button" class="primary" onclick={install}>Reintentar</button>
+            <button type="button" class="primary" onclick={install}>{tr("Reintentar", "Retry")}</button>
           {:else}
             <button type="button" class="secondary" bind:this={firstButton} onclick={close}>
-              Cerrar
+              {tr("Cerrar", "Close")}
             </button>
           {/if}
         </footer>

@@ -9,6 +9,7 @@
   // check para habilitarlos de nuevo. Los que Mixer recuerda y están
   // desconectados siguen en la lista, en amarillo y con advertencia; su X
   // los olvida. Un canal puede elegir uno desconectado (sonará al volver).
+  import { tr } from "./i18n.svelte";
   import { tick } from "svelte";
   import type { Channel, Device } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
@@ -54,16 +55,16 @@
 
   const label = $derived(
     deviceOff
-      ? "Deshabilitado"
+      ? tr("Deshabilitado", "Disabled")
       : disconnected
       ? missingCurrent
         ? shortDeviceName(missingCurrent.name)
-        : "Desconectado"
+        : tr("Desconectado", "Disconnected")
       : current
         ? shortDeviceName(current.name)
         : channel
-          ? "Predeterminado de Windows"
-          : "Sin micrófono",
+          ? tr("Predeterminado de Windows", "Windows default")
+          : tr("Sin micrófono", "No microphone"),
   );
   const icon = $derived<IconName>(
     disconnected ? "warning" : current ? deviceIcon(current) : channel ? "windows" : "mic",
@@ -71,19 +72,37 @@
   const title = $derived(
     channel
       ? disabled
-        ? "Windows no permite cambiar la salida por aplicación en este equipo"
+        ? tr(
+            "Windows no permite cambiar la salida por aplicación en este equipo",
+            "Windows doesn't allow changing the output per app on this PC",
+          )
         : deviceOff
-          ? "El dispositivo de este canal está deshabilitado en Windows: sus apps usan el predeterminado. Puedes habilitarlo desde esta lista"
+          ? tr(
+              "El dispositivo de este canal está deshabilitado en Windows: sus apps usan el predeterminado. Puedes habilitarlo desde esta lista",
+              "This channel's device is disabled in Windows: its apps use the default. You can enable it from this list",
+            )
           : disconnected
-          ? `${missingCurrent?.name ?? "El dispositivo de este canal"} no está conectado: sus apps usan el predeterminado hasta que vuelva`
+          ? tr(
+              `${missingCurrent?.name ?? "El dispositivo de este canal"} no está conectado: sus apps usan el predeterminado hasta que vuelva`,
+              `${missingCurrent?.name ?? "This channel's device"} isn't connected: its apps use the default until it's back`,
+            )
           : current
             ? current.name
-            : `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`
+            : tr(
+                `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`,
+                `Windows default: ${defaultDevice?.name ?? "none"}`,
+              )
       : devices.length === 0
-        ? "No hay micrófonos conectados"
+        ? tr("No hay micrófonos conectados", "No microphones connected")
         : disabled
-          ? "Windows no permite cambiar el micrófono en este equipo"
-          : `${current?.name ?? "Ninguno"} (micrófono predeterminado de Windows)`,
+          ? tr(
+              "Windows no permite cambiar el micrófono en este equipo",
+              "Windows doesn't allow changing the microphone on this PC",
+            )
+          : tr(
+              `${current?.name ?? "Ninguno"} (micrófono predeterminado de Windows)`,
+              `${current?.name ?? "None"} (Windows default microphone)`,
+            ),
   );
 
   function place(): void {
@@ -170,7 +189,9 @@
   {title}
   aria-haspopup="menu"
   aria-expanded={open}
-  aria-label={channel ? `Salida de ${channel.name}: ${label}` : `Micrófono: ${label}`}
+  aria-label={channel
+    ? tr(`Salida de ${channel.name}: ${label}`, `${channel.name} output: ${label}`)
+    : tr(`Micrófono: ${label}`, `Microphone: ${label}`)}
   onpointerdown={() => (openAtPointerDown = open)}
   onclick={toggle}
 >
@@ -185,7 +206,7 @@
   popover="auto"
   role="menu"
   tabindex="-1"
-  aria-label={channel ? "Salidas" : "Micrófonos"}
+  aria-label={channel ? tr("Salidas", "Outputs") : tr("Micrófonos", "Microphones")}
   ontoggle={(e) => {
     open = (e as ToggleEvent).newState === "open";
     // Cerrado con Esc (el foco estaba en el menú): vuelve al botón.
@@ -200,11 +221,14 @@
       class="item"
       role="menuitemradio"
       aria-checked={channel.deviceId === null}
-      title={`Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`}
+      title={tr(
+        `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`,
+        `Windows default: ${defaultDevice?.name ?? "none"}`,
+      )}
       onclick={() => choose(null)}
     >
       <Icon name="windows" size={15} />
-      <span class="name">Predeterminado de Windows</span>
+      <span class="name">{tr("Predeterminado de Windows", "Windows default")}</span>
       {#if channel.deviceId === null}<span class="check"><Icon name="check" size={14} /></span>{/if}
     </button>
     <div class="separator"></div>
@@ -227,8 +251,8 @@
         <button
           type="button"
           class="row-action"
-          title="Deshabilitar en Windows"
-          aria-label={`Deshabilitar ${device.name} en Windows`}
+          title={tr("Deshabilitar en Windows", "Disable in Windows")}
+          aria-label={tr(`Deshabilitar ${device.name} en Windows`, `Disable ${device.name} in Windows`)}
           onclick={() => setEnabled(device, false)}
         >
           <Icon name="close" size={13} />
@@ -244,7 +268,10 @@
           class="item"
           role="menuitemradio"
           aria-checked={channel.deviceId?.toLowerCase() === device.id.toLowerCase()}
-          title={`${device.name} (desconectado: sus apps usarán el predeterminado hasta que vuelva)`}
+          title={tr(
+            `${device.name} (desconectado: sus apps usarán el predeterminado hasta que vuelva)`,
+            `${device.name} (disconnected: its apps will use the default until it's back)`,
+          )}
           onclick={() => choose(device.id)}
         >
           <Icon name="warning" size={15} />
@@ -254,7 +281,7 @@
           {/if}
         </button>
       {:else}
-        <div class="item static" title={`${device.name} (desconectado)`}>
+        <div class="item static" title={tr(`${device.name} (desconectado)`, `${device.name} (disconnected)`)}>
           <Icon name="warning" size={15} />
           <span class="name">{shortDeviceName(device.name)}</span>
         </div>
@@ -262,8 +289,8 @@
       <button
         type="button"
         class="row-action"
-        title="Olvidar este dispositivo"
-        aria-label={`Olvidar ${device.name}`}
+        title={tr("Olvidar este dispositivo", "Forget this device")}
+        aria-label={tr(`Olvidar ${device.name}`, `Forget ${device.name}`)}
         onclick={() => {
           mixer.forgetDevice(device.id, channel === null);
           void tick().then(place);
@@ -281,20 +308,20 @@
       aria-expanded={showDisabled}
       onclick={toggleDisabledGroup}
     >
-      <span class="name">Deshabilitados ({disabledDevices.length})</span>
+      <span class="name">{tr("Deshabilitados", "Disabled")} ({disabledDevices.length})</span>
       <span class="chevron" class:up={showDisabled}><Icon name="chevron" size={14} /></span>
     </button>
     {#if showDisabled}
       {#each disabledDevices as device (device.id)}
-        <div class="row off" title={`${device.name} (deshabilitado en Windows)`}>
+        <div class="row off" title={tr(`${device.name} (deshabilitado en Windows)`, `${device.name} (disabled in Windows)`)}>
           <Icon name={deviceIcon(device)} size={15} />
           <span class="name">{shortDeviceName(device.name)}</span>
           {#if canToggle}
             <button
               type="button"
               class="row-action enable"
-              title="Habilitar en Windows"
-              aria-label={`Habilitar ${device.name} en Windows`}
+              title={tr("Habilitar en Windows", "Enable in Windows")}
+              aria-label={tr(`Habilitar ${device.name} en Windows`, `Enable ${device.name} in Windows`)}
               onclick={() => setEnabled(device, true)}
             >
               <Icon name="check" size={14} />

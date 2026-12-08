@@ -6,6 +6,7 @@
 //! se respeta: al arrancar solo se lee, y se escribe únicamente cuando el
 //! usuario cambia la opción en la bandeja.
 
+use crate::{tr, trf};
 use windows_registry::CURRENT_USER;
 
 use crate::tray::AUTOSTART_ARG;
@@ -85,7 +86,11 @@ pub fn set(enabled: bool) -> Result<(), String> {
         remove_value(RUN);
         remove_value(APPROVED);
         if registered().is_some() {
-            return Err("No se pudo quitar Mixer del inicio de Windows.".into());
+            return Err(tr!(
+                "No se pudo quitar Mixer del inicio de Windows.",
+                "Couldn't remove Mixer from Windows startup."
+            )
+            .into());
         }
     }
     Ok(())
@@ -95,7 +100,12 @@ fn write_run(command: &str) -> Result<(), String> {
     CURRENT_USER
         .create(RUN)
         .and_then(|key| key.set_string(VALUE, command))
-        .map_err(|e| format!("No se pudo registrar el inicio con Windows: {e}"))
+        .map_err(|e| {
+            trf!(
+                "No se pudo registrar el inicio con Windows: {e}",
+                "Couldn't register starting with Windows: {e}"
+            )
+        })
 }
 
 /// Borra el valor "Mixer" de una clave si existe (si no, no hay nada que hacer).

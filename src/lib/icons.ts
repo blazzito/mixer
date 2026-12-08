@@ -1,3 +1,5 @@
+import { tr } from "./i18n.svelte";
+
 // Íconos de línea propios (24×24, trazo de 2 px). Solo datos de trazados:
 // se dibujan con <path d=...>, nunca como HTML.
 
@@ -125,17 +127,23 @@ export const CHANNEL_ICONS = [
   "globe",
 ] as const satisfies readonly IconName[];
 
-export const ICON_LABELS: Record<(typeof CHANNEL_ICONS)[number], string> = {
-  gamepad: "Mando",
-  chat: "Chat",
-  play: "Reproducir",
-  music: "Música",
-  browser: "Navegador",
-  video: "Video",
-  mic: "Micrófono",
-  headphones: "Auriculares",
-  speaker: "Altavoz",
-  star: "Estrella",
-  bolt: "Rayo",
-  globe: "Globo",
+const ICON_LABELS: Record<(typeof CHANNEL_ICONS)[number], [es: string, en: string]> = {
+  gamepad: ["Mando", "Gamepad"],
+  chat: ["Chat", "Chat"],
+  play: ["Reproducir", "Play"],
+  music: ["Música", "Music"],
+  browser: ["Navegador", "Browser"],
+  video: ["Video", "Video"],
+  mic: ["Micrófono", "Microphone"],
+  headphones: ["Auriculares", "Headphones"],
+  speaker: ["Altavoz", "Speaker"],
+  star: ["Estrella", "Star"],
+  bolt: ["Rayo", "Bolt"],
+  globe: ["Globo", "Globe"],
 };
+
+/** Nombre de un ícono de canal (para lectores de pantalla y el título). */
+export function iconLabel(icon: (typeof CHANNEL_ICONS)[number]): string {
+  const [es, en] = ICON_LABELS[icon];
+  return tr(es, en);
+}

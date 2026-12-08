@@ -30,6 +30,7 @@ The interface is in Spanish.
 - **Tray icon** that shows the microphone: a green badge while another app uses it and a red crossed-out one when it is muted (with the Master muted, the icon is crossed out). Its menu has: Open Mixer, Quick mixer, Mute Master, Start with Windows, Start minimized, Settings..., Check for updates..., Reset Windows audio... and Quit.
 - **Closing the window hides it** to the tray; Mixer keeps working. To exit completely: Quit in the tray menu.
 - **Dark and light theme**.
+- **English and Spanish**: by default, the Windows language; you can change it in Settings > General.
 - **Signed updates**, only when you choose "Buscar actualizaciones..." (Check for updates). There are no automatic checks.
 - **Remembers everything** (channels, assignments, settings, window size and position) in `config.json`, with an automatic backup copy.
 - Single instance: opening Mixer again shows the existing window.

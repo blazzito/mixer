@@ -58,7 +58,11 @@ export interface Settings {
   theme: Theme;
   /** Avisos en pantalla: dónde salen y cuáles. */
   osd: OsdSettings;
+  /** Idioma elegido ("auto" = el de Windows). */
+  language: LanguageSetting;
 }
+
+export type LanguageSetting = "auto" | "es" | "en";
 
 export interface OsdSettings {
   position: OsdPosition;
@@ -232,6 +236,8 @@ export interface MixerState {
   defaultDeviceId: string | null;
   apps: AppInfo[];
   settings: Settings;
+  /** Idioma en uso, ya resuelto. */
+  language: "es" | "en";
   updateNotes: UpdateNotes | null;
   policyAvailable: boolean;
   /** Canal que mueve el dial (las teclas de volumen), o null. */
@@ -287,8 +293,16 @@ export type OsdPosition = "bottomRight" | "topCenter" | "bottomCenter";
 
 /** Lo que muestra la ventana de avisos. */
 export type OsdNotice =
-  | { kind: "mic"; muted: boolean }
-  | { kind: "volume"; name: string; color: string; volume: number; muted: boolean; light: boolean };
+  | { kind: "mic"; muted: boolean; lang?: string }
+  | {
+      kind: "volume";
+      name: string;
+      color: string;
+      volume: number;
+      muted: boolean;
+      light: boolean;
+      lang?: string;
+    };
 
 /** Atajo del micrófono: código de tecla virtual de Windows + modificadores. */
 export interface MicHotkey {
@@ -409,6 +423,9 @@ export const events = {
   onMaximized: (cb: (maximized: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("window-maximized", (e) => cb(e.payload)),
   /** Los ajustes cambiaron (también desde la bandeja). */
+  /** Cambió el idioma en uso ("es" o "en"). */
+  onLanguage: (cb: (code: string) => void): Promise<UnlistenFn> =>
+    listen<string>("language-changed", (e) => cb(e.payload)),
   onSettings: (cb: (settings: Settings) => void): Promise<UnlistenFn> =>
     listen<Settings>("settings-changed", (e) => cb(e.payload)),
   /** "Configuración…" en la bandeja. */

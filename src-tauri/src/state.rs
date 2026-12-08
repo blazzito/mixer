@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::appkind::AppKind;
+use crate::{tr, trf};
 use crate::audio::devices::DeviceInfo;
 use crate::voz::{BandView, MAX_PRESET_NAME, MAX_PRESETS, VozPreset};
 
@@ -230,6 +231,8 @@ pub struct Settings {
     pub theme: Theme,
     /// Avisos en pantalla (atajo del micrófono y volumen del dial).
     pub osd: OsdSettings,
+    /// Idioma: automático (el de Windows), español o inglés.
+    pub language: crate::i18n::Language,
 }
 
 /// Avisos en pantalla: dónde salen y cuáles.
@@ -278,6 +281,7 @@ pub struct SettingsPatch {
     pub start_minimized: Option<bool>,
     pub theme: Option<Theme>,
     pub osd: Option<OsdSettings>,
+    pub language: Option<crate::i18n::Language>,
 }
 
 impl SettingsPatch {
@@ -289,6 +293,7 @@ impl SettingsPatch {
             start_minimized: self.start_minimized.unwrap_or(current.start_minimized),
             theme: self.theme.unwrap_or(current.theme),
             osd: self.osd.map_or(current.osd, OsdSettings::normalized),
+            language: self.language.unwrap_or(current.language),
         }
     }
 }
@@ -308,6 +313,7 @@ impl Default for Settings {
             start_minimized: true,
             theme: Theme::Dark,
             osd: OsdSettings::default(),
+            language: crate::i18n::Language::Auto,
         }
     }
 }
@@ -328,9 +334,9 @@ impl Default for Config {
             version: CONFIG_VERSION,
             legacy_master: None,
             channels: vec![
-                channel("game", "En juego", "gamepad", "#2dd4a8", 0.5),
-                channel("chat", "Chat", "chat", "#3aa8f5", 0.7),
-                channel("media", "Medios", "play", "#f0478f", 1.0),
+                channel("game", tr!("En juego", "Game"), "gamepad", "#2dd4a8", 0.5),
+                channel("chat", tr!("Chat", "Chat"), "chat", "#3aa8f5", 0.7),
+                channel("media", tr!("Medios", "Media"), "play", "#f0478f", 1.0),
             ],
             assignments: BTreeMap::new(),
             pending_release: BTreeSet::new(),
@@ -406,41 +412,66 @@ pub enum ConfigError {
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidVolume => write!(f, "El volumen debe estar entre 0 y 1."),
-            Self::UnknownChannel(id) => write!(f, "No existe el canal {:?}.", short(id)),
-            Self::InvalidName => write!(
-                f,
-                "El nombre del canal debe tener entre 1 y {MAX_CHANNEL_NAME} caracteres."
+        // En el idioma en uso: estos mensajes llegan a la ventana.
+        let text = match self {
+            Self::InvalidVolume => {
+                trf!("El volumen debe estar entre 0 y 1.", "The volume must be between 0 and 1.")
+            }
+            Self::UnknownChannel(id) => {
+                let id = short(id);
+                trf!("No existe el canal {id:?}.", "There's no channel {id:?}.")
+            }
+            Self::InvalidName => trf!(
+                "El nombre del canal debe tener entre 1 y {MAX_CHANNEL_NAME} caracteres.",
+                "The channel name must have between 1 and {MAX_CHANNEL_NAME} characters."
             ),
-            Self::InvalidColor => write!(f, "El color debe tener el formato #rrggbb."),
-            Self::InvalidIcon => write!(f, "Ícono no válido."),
-            Self::TooManyChannels => write!(f, "Como máximo puede haber {MAX_CHANNELS} canales."),
-            Self::InvalidExe => write!(f, "Nombre de ejecutable no válido."),
+            Self::InvalidColor => trf!(
+                "El color debe tener el formato #rrggbb.",
+                "The color must use the #rrggbb format."
+            ),
+            Self::InvalidIcon => trf!("Ícono no válido.", "Invalid icon."),
+            Self::TooManyChannels => trf!(
+                "Como máximo puede haber {MAX_CHANNELS} canales.",
+                "There can be at most {MAX_CHANNELS} channels."
+            ),
+            Self::InvalidExe => trf!("Nombre de ejecutable no válido.", "Invalid executable name."),
             Self::UnknownApp(exe) => {
-                write!(
-                    f,
-                    "No hay ninguna app {:?} sonando ni asignada.",
-                    short(exe)
+                let exe = short(exe);
+                trf!(
+                    "No hay ninguna app {exe:?} sonando ni asignada.",
+                    "No app {exe:?} is playing or assigned."
                 )
             }
             Self::UnknownDevice(id) => {
-                write!(f, "El dispositivo {:?} no está conectado.", short(id))
+                let id = short(id);
+                trf!("El dispositivo {id:?} no está conectado.", "The device {id:?} isn't connected.")
             }
-            Self::InvalidHotkey => write!(f, "Esa tecla no sirve como atajo."),
-            Self::InvalidPresetName => write!(
-                f,
-                "El nombre del preajuste debe tener entre 1 y {MAX_PRESET_NAME} caracteres."
+            Self::InvalidHotkey => trf!(
+                "Esa tecla no sirve como atajo.",
+                "That key can't be used as a shortcut."
             ),
-            Self::InvalidBands => write!(f, "El ecualizador debe tener 8 bandas."),
-            Self::TooManyPresets => write!(f, "Como máximo puede haber {MAX_PRESETS} preajustes."),
-            Self::InvalidOrder => write!(
-                f,
-                "El nuevo orden no contiene exactamente los canales actuales."
+            Self::InvalidPresetName => trf!(
+                "El nombre del preajuste debe tener entre 1 y {MAX_PRESET_NAME} caracteres.",
+                "The preset name must have between 1 and {MAX_PRESET_NAME} characters."
             ),
-            Self::InvalidFile(why) => write!(f, "Configuración no válida: {why}"),
-            Self::Audio(why) => f.write_str(why),
-        }
+            Self::InvalidBands => trf!(
+                "El ecualizador debe tener 8 bandas.",
+                "The equalizer must have 8 bands."
+            ),
+            Self::TooManyPresets => trf!(
+                "Como máximo puede haber {MAX_PRESETS} preajustes.",
+                "There can be at most {MAX_PRESETS} presets."
+            ),
+            Self::InvalidOrder => trf!(
+                "El nuevo orden no contiene exactamente los canales actuales.",
+                "The new order doesn't contain exactly the current channels."
+            ),
+            Self::InvalidFile(why) => {
+                trf!("Configuración no válida: {why}", "Invalid configuration: {why}")
+            }
+            Self::Audio(why) => (*why).to_string(),
+        };
+        f.write_str(&text)
     }
 }
 
@@ -1099,12 +1130,16 @@ impl ConfigStore {
             .map(|name| format!("{name}.dañado"))
             .collect();
         if kept.is_empty() {
-            format!("{problem}; se usaron los valores por defecto.")
+            trf!(
+                "{problem}; se usaron los valores por defecto.",
+                "{problem}; the default settings were used."
+            )
         } else {
-            format!(
-                "{problem}; se usaron los valores por defecto. El archivo anterior se guardó como {} en {}.",
-                kept.join(" y "),
-                self.dir.display()
+            let files = kept.join(tr!(" y ", " and "));
+            let dir = self.dir.display();
+            trf!(
+                "{problem}; se usaron los valores por defecto. El archivo anterior se guardó como {files} en {dir}.",
+                "{problem}; the default settings were used. The previous file was kept as {files} in {dir}."
             )
         }
     }
@@ -1117,14 +1152,23 @@ impl ConfigStore {
             Err(ReadError::Missing) => match read_valid(&self.bak_path()) {
                 Ok(config) => (
                     config,
-                    Some("No se encontró config.json; se recuperó la copia de seguridad.".into()),
+                    Some(
+                        tr!(
+                            "No se encontró config.json; se recuperó la copia de seguridad.",
+                            "config.json wasn't found; the backup copy was restored."
+                        )
+                        .into(),
+                    ),
                 ),
                 // Primera vez: sin aviso.
                 Err(ReadError::Missing) => (Config::default(), None),
                 Err(ReadError::Invalid) => (
                     Config::default(),
                     Some(self.defaults_warning(
-                        "No había config.json y la copia de seguridad estaba dañada",
+                        tr!(
+                            "No había config.json y la copia de seguridad estaba dañada",
+                            "There was no config.json and the backup copy was damaged"
+                        ),
                         &["config.json.bak"],
                     )),
                 ),
@@ -1135,21 +1179,31 @@ impl ConfigStore {
                     (
                         config,
                         Some(
-                            "config.json estaba dañado; se recuperó la última copia buena.".into(),
+                            tr!(
+                                "config.json estaba dañado; se recuperó la última copia buena.",
+                                "config.json was damaged; the last good copy was restored."
+                            )
+                            .into(),
                         ),
                     )
                 }
                 Err(ReadError::Missing) => (
                     Config::default(),
                     Some(self.defaults_warning(
-                        "config.json estaba dañado y no había copia de seguridad",
+                        tr!(
+                            "config.json estaba dañado y no había copia de seguridad",
+                            "config.json was damaged and there was no backup copy"
+                        ),
                         &["config.json"],
                     )),
                 ),
                 Err(ReadError::Invalid) => (
                     Config::default(),
                     Some(self.defaults_warning(
-                        "config.json y su copia de seguridad estaban dañados",
+                        tr!(
+                            "config.json y su copia de seguridad estaban dañados",
+                            "config.json and its backup copy were damaged"
+                        ),
                         &["config.json", "config.json.bak"],
                     )),
                 ),

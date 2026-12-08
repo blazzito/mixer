@@ -1,10 +1,11 @@
 <script lang="ts">
   // Editor de un canal: nombre, color, ícono y eliminar. Los cambios se
   // aplican al momento (Rust valida cada uno).
+  import { tr } from "./i18n.svelte";
   import { untrack } from "svelte";
   import type { AppKind, Channel } from "./api";
   import Icon from "./Icon.svelte";
-  import { CHANNEL_ICONS, ICON_LABELS, iconOrDefault, type IconName } from "./icons";
+  import { CHANNEL_ICONS, iconLabel, iconOrDefault, type IconName } from "./icons";
   import { MAX_CHANNEL_NAME, mixer, PALETTE } from "./mixer.svelte";
 
   let { channel, onclose }: { channel: Channel; onclose: () => void } = $props();
@@ -30,12 +31,15 @@
   );
   const apps = $derived(mixer.appsIn(channel.id).length);
 
-  const KINDS: { kind: AppKind; label: string; icon: IconName }[] = [
-    { kind: "game", label: "Juegos", icon: "gamepad" },
-    { kind: "chat", label: "Chat", icon: "chat" },
-    { kind: "browser", label: "Navegadores", icon: "globe" },
-    { kind: "media", label: "Música y video", icon: "music" },
-  ];
+  /** Tipos de app que un canal puede recibir solo (en el idioma en uso). */
+  function kinds(): { kind: AppKind; label: string; icon: IconName }[] {
+    return [
+      { kind: "game", label: tr("Juegos", "Games"), icon: "gamepad" },
+      { kind: "chat", label: tr("Chat", "Chat"), icon: "chat" },
+      { kind: "browser", label: tr("Navegadores", "Browsers"), icon: "globe" },
+      { kind: "media", label: tr("Música y video", "Music & video"), icon: "music" },
+    ];
+  }
 
   /** Canal que recibe hoy ese tipo, si no es este. */
   function ownerOf(kind: AppKind): string | null {
@@ -112,14 +116,14 @@
   <div class="card">
     <header>
       <span class="badge"><Icon name={iconOrDefault(channel.icon)} size={16} /></span>
-      <h2 id="editor-title">Editar canal</h2>
-      <button type="button" class="ghost" aria-label="Cerrar" onclick={close}>
+      <h2 id="editor-title">{tr("Editar canal", "Edit channel")}</h2>
+      <button type="button" class="ghost" aria-label={tr("Cerrar", "Close")} onclick={close}>
         <Icon name="close" size={16} />
       </button>
     </header>
 
     <label class="field">
-      <span>Nombre</span>
+      <span>{tr("Nombre", "Name")}</span>
       <input
         type="text"
         bind:this={input}
@@ -133,12 +137,17 @@
         }}
       />
       {#if !nameValid}
-        <small>Escribe un nombre (máximo {MAX_CHANNEL_NAME} caracteres).</small>
+        <small>
+          {tr(
+            `Escribe un nombre (máximo ${MAX_CHANNEL_NAME} caracteres).`,
+            `Type a name (at most ${MAX_CHANNEL_NAME} characters).`,
+          )}
+        </small>
       {/if}
     </label>
 
     <fieldset>
-      <legend>Color</legend>
+      <legend>{tr("Color", "Color")}</legend>
       <div class="swatches">
         {#each PALETTE as color (color)}
           <button
@@ -155,7 +164,7 @@
           <input
             type="color"
             value={channel.color}
-            aria-label="Otro color"
+            aria-label={tr("Otro color", "Another color")}
             oninput={(e) => mixer.updateChannel(channel.id, { color: e.currentTarget.value })}
           />
           <Icon name="plus" size={14} />
@@ -164,16 +173,16 @@
     </fieldset>
 
     <fieldset>
-      <legend>Ícono</legend>
+      <legend>{tr("Ícono", "Icon")}</legend>
       <div class="icons">
         {#each CHANNEL_ICONS as icon (icon)}
           <button
             type="button"
             class="icon"
             class:selected={channel.icon === icon}
-            aria-label={ICON_LABELS[icon]}
+            aria-label={iconLabel(icon)}
             aria-pressed={channel.icon === icon}
-            title={ICON_LABELS[icon]}
+            title={iconLabel(icon)}
             onclick={() => mixer.updateChannel(channel.id, { icon })}
           >
             <Icon name={icon} size={18} />
@@ -183,9 +192,9 @@
     </fieldset>
 
     <fieldset>
-      <legend>Apps automáticas</legend>
+      <legend>{tr("Apps automáticas", "Automatic apps")}</legend>
       <div class="kinds">
-        {#each KINDS as { kind, label, icon } (kind)}
+        {#each kinds() as { kind, label, icon } (kind)}
           {@const owner = ownerOf(kind)}
           <button
             type="button"
@@ -193,23 +202,25 @@
             class:selected={channel.autoKinds.includes(kind)}
             aria-pressed={channel.autoKinds.includes(kind)}
             title={channel.autoKinds.includes(kind)
-              ? `Las apps de este tipo llegan solas a ${channel.name}`
+              ? tr(`Las apps de este tipo llegan solas a ${channel.name}`, `Apps of this kind go to ${channel.name} on their own`)
               : owner
-                ? `Ahora van a ${owner}: elegirlo las trae aquí`
-                : `Nadie las recibe: elegirlo las trae aquí`}
+                ? tr(`Ahora van a ${owner}: elegirlo las trae aquí`, `They go to ${owner} now: choosing it brings them here`)
+                : tr(`Nadie las recibe: elegirlo las trae aquí`, `No channel takes them: choosing it brings them here`)}
             onclick={() => toggleKind(kind)}
           >
             <Icon name={icon} size={15} />
             <span class="kind-name">{label}</span>
             {#if !channel.autoKinds.includes(kind) && owner}
-              <span class="owner">en {owner}</span>
+              <span class="owner">{tr(`en ${owner}`, `in ${owner}`)}</span>
             {/if}
           </button>
         {/each}
       </div>
       <p class="note">
-        Las apps nuevas de estos tipos llegan solas a este canal. Si mueves una a mano, manda tu
-        elección.
+        {tr(
+          "Las apps nuevas de estos tipos llegan solas a este canal. Si mueves una a mano, manda tu elección.",
+          "New apps of these kinds go to this channel on their own. If you move one by hand, your choice wins.",
+        )}
       </p>
     </fieldset>
 
@@ -217,13 +228,17 @@
       <button type="button" class="delete" class:confirming onclick={remove}>
         <Icon name="trash" size={15} />
         {#if confirming}
-          ¿Eliminar? Clic otra vez
+          {tr("¿Eliminar? Clic otra vez", "Delete? Click again")}
         {:else}
-          Eliminar canal
+          {tr("Eliminar canal", "Delete channel")}
         {/if}
       </button>
       {#if confirming && apps > 0}
-        <span class="hint">{apps === 1 ? "Su app vuelve" : `Sus ${apps} apps vuelven`} a "Sin asignar".</span>
+        <span class="hint">
+          {apps === 1
+            ? tr('Su app vuelve a "Sin asignar".', 'Its app goes back to "Unassigned".')
+            : tr(`Sus ${apps} apps vuelven a "Sin asignar".`, `Its ${apps} apps go back to "Unassigned".`)}
+        </span>
       {/if}
       <button type="button" class="done" onclick={close}>Listo</button>
     </footer>

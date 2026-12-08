@@ -15,6 +15,7 @@ use crate::autostart;
 use crate::engine::{EngineHandle, Request};
 use crate::logs;
 use crate::state::{Settings, SettingsPatch, Theme, WindowState};
+use crate::tr;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -69,14 +70,30 @@ impl Shown {
     fn tooltip(self) -> String {
         let mut text = String::from("Mixer");
         if self.master_muted {
-            text.push_str(" · Maestro silenciado");
+            text.push_str(tr!(" · Maestro silenciado", " · Master muted"));
         }
         match self.mic {
             MicBadge::None => {}
-            MicBadge::InUse => text.push_str(" · micrófono en uso"),
-            MicBadge::Muted => text.push_str(" · micrófono silenciado"),
+            MicBadge::InUse => text.push_str(tr!(" · micrófono en uso", " · microphone in use")),
+            MicBadge::Muted => text.push_str(tr!(" · micrófono silenciado", " · microphone muted")),
         }
         text
+    }
+}
+
+/// Texto de cada opción del menú, en el idioma en uso.
+fn label(id: &str) -> &'static str {
+    match id {
+        "show" => tr!("Abrir Mixer", "Open Mixer"),
+        "mini" => tr!("Mezclador rápido", "Quick mixer"),
+        "mute" => tr!("Silenciar Maestro", "Mute Master"),
+        "autostart" => tr!("Iniciar con Windows", "Start with Windows"),
+        "minimized" => tr!("Iniciar minimizado", "Start minimized"),
+        "settings" => tr!("Configuración…", "Settings…"),
+        "updates" => tr!("Buscar actualizaciones…", "Check for updates…"),
+        "reset" => tr!("Restablecer audio de Windows…", "Reset Windows audio…"),
+        "quit" => tr!("Salir", "Quit"),
+        _ => "",
     }
 }
 
@@ -87,6 +104,8 @@ pub struct Tray {
     mute_item: CheckMenuItem<Wry>,
     autostart_item: CheckMenuItem<Wry>,
     minimized_item: CheckMenuItem<Wry>,
+    /// Las opciones sin casilla, para cambiarles el idioma.
+    items: Vec<MenuItem<Wry>>,
     /// Ajustes vigentes (copia de los del motor, para comparar al cambiarlos).
     settings: Mutex<Settings>,
     /// Lo mostrado: el Maestro y el micrófono avisan en cada cambio y la
@@ -114,6 +133,30 @@ impl Tray {
             let _ = minimized.set_checked(min);
             // "Minimizado" solo aplica al iniciar con Windows.
             let _ = minimized.set_enabled(on);
+        });
+    }
+
+    /// Otro idioma: los textos del menú y el del ícono.
+    pub fn retranslate(&self) {
+        let checks = [
+            self.mute_item.clone(),
+            self.autostart_item.clone(),
+            self.minimized_item.clone(),
+        ];
+        let items = self.items.clone();
+        let icon = self.icon.clone();
+        let shown = match self.shown.lock() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        let _ = self.icon.app_handle().run_on_main_thread(move || {
+            for item in &checks {
+                let _ = item.set_text(label(item.id().as_ref()));
+            }
+            for item in &items {
+                let _ = item.set_text(label(item.id().as_ref()));
+            }
+            let _ = icon.set_tooltip(Some(shown.tooltip()));
         });
     }
 
@@ -181,12 +224,11 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         mic: MicBadge::None,
     };
 
-    let mute_item =
-        CheckMenuItem::with_id(app, "mute", "Silenciar Maestro", true, muted, None::<&str>)?;
+    let mute_item = CheckMenuItem::with_id(app, "mute", label("mute"), true, muted, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         "autostart",
-        "Iniciar con Windows",
+        label("autostart"),
         true,
         settings.start_with_windows,
         None::<&str>,
@@ -194,40 +236,38 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
     let minimized_item = CheckMenuItem::with_id(
         app,
         "minimized",
-        "Iniciar minimizado",
+        label("minimized"),
         settings.start_with_windows,
         settings.start_minimized,
         None::<&str>,
     )?;
+    let item = |id: &str| MenuItem::with_id(app, id, label(id), true, None::<&str>);
+    let (show, mini, settings_item, updates, reset, quit) = (
+        item("show")?,
+        item("mini")?,
+        item("settings")?,
+        item("updates")?,
+        item("reset")?,
+        item("quit")?,
+    );
     let menu = Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, "show", "Abrir Mixer", true, None::<&str>)?,
-            &MenuItem::with_id(app, "mini", "Mezclador rápido", true, None::<&str>)?,
+            &show,
+            &mini,
             &PredefinedMenuItem::separator(app)?,
             &mute_item,
             &PredefinedMenuItem::separator(app)?,
             &autostart_item,
             &minimized_item,
-            &MenuItem::with_id(app, "settings", "Configuración…", true, None::<&str>)?,
-            &MenuItem::with_id(
-                app,
-                "updates",
-                "Buscar actualizaciones…",
-                true,
-                None::<&str>,
-            )?,
-            &MenuItem::with_id(
-                app,
-                "reset",
-                "Restablecer audio de Windows…",
-                true,
-                None::<&str>,
-            )?,
+            &settings_item,
+            &updates,
+            &reset,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?,
+            &quit,
         ],
     )?;
+    let items = vec![show, mini, settings_item, updates, reset, quit];
 
     let (mute, autostart, minimized) = (
         mute_item.clone(),
@@ -305,6 +345,7 @@ pub fn create(app: &AppHandle, settings: &Settings, muted: bool) -> tauri::Resul
         mute_item,
         autostart_item,
         minimized_item,
+        items,
         settings: Mutex::new(settings.clone()),
         shown: Mutex::new(initial),
     })
@@ -320,7 +361,9 @@ fn post(app: &AppHandle, request: Request) {
 /// Windows en el registro, checks del menú, tema de la ventana, config y
 /// aviso a la ventana. Si falla el registro no cambia nada.
 pub fn apply_settings(app: &AppHandle, next: Settings) -> Result<(), String> {
-    let tray = app.try_state::<Tray>().ok_or("La bandeja no está lista")?;
+    let tray = app
+        .try_state::<Tray>()
+        .ok_or(tr!("La bandeja no está lista", "The tray isn't ready"))?;
     let current = tray.settings();
     if next.start_with_windows != current.start_with_windows
         && let Err(e) = set_autostart(next.start_with_windows)
@@ -335,6 +378,10 @@ pub fn apply_settings(app: &AppHandle, next: Settings) -> Result<(), String> {
     tray.show_settings(&next);
     if next.theme != current.theme {
         apply_theme(app, next.theme);
+    }
+    if crate::i18n::set(next.language) {
+        tray.retranslate();
+        let _ = app.emit(crate::i18n::LANGUAGE_CHANGED, crate::i18n::code());
     }
     let _ = app.emit_to(MAIN_WINDOW, SETTINGS_CHANGED, &next);
     post(app, Request::SetSettings { settings: next });

@@ -15,6 +15,7 @@ pub mod changelog;
 pub mod commands;
 pub mod encode;
 pub mod engine;
+pub mod i18n;
 pub mod logs;
 pub mod mini;
 pub mod osd;
@@ -153,6 +154,9 @@ pub fn run() -> Result<(), String> {
             commands::delete_sound_preset,
         ])
         .setup(move |app| {
+            // El de Windows hasta leer la config: una instalación nueva crea
+            // sus canales de ejemplo en ese idioma.
+            i18n::set(i18n::Language::Auto);
             let engine = EngineHandle::spawn(store, TauriUi(app.handle().clone()))?;
             // Estado inicial para la bandeja y el inicio con Windows.
             let state = engine.requester().request(Request::GetState);

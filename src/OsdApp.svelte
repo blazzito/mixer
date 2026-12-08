@@ -6,6 +6,7 @@
   import { onMount } from "svelte";
   import { api, events, type OsdNotice } from "./lib/api";
   import Icon from "./lib/Icon.svelte";
+  import { setLanguage, tr } from "./lib/i18n.svelte";
 
   let notice = $state<OsdNotice>({ kind: "mic", muted: true });
 
@@ -14,6 +15,7 @@
     let unlisten: (() => void) | undefined;
     void (async () => {
       unlisten = await events.onOsdShow((next) => {
+        setLanguage(next.lang);
         notice = next;
       });
       await api.osdReady().catch(() => {});
@@ -25,7 +27,11 @@
 {#if notice.kind === "mic"}
   <div class="pill" class:muted={notice.muted} role="status">
     <Icon name={notice.muted ? "micOff" : "mic"} size={20} />
-    <span>{notice.muted ? "Micrófono silenciado" : "Micrófono activo"}</span>
+    <span>
+      {notice.muted
+        ? tr("Micrófono silenciado", "Microphone muted")
+        : tr("Micrófono activo", "Microphone on")}
+    </span>
   </div>
 {:else}
   <div
@@ -36,7 +42,7 @@
     role="status"
   >
     {#if notice.muted}
-      <span class="value">Silenciado</span>
+      <span class="value">{tr("Silenciado", "Muted")}</span>
     {:else}
       <span class="value">{Math.round(notice.volume * 100)}<small>%</small></span>
     {/if}

@@ -2,6 +2,7 @@
   // Columna Micrófono: siempre el micrófono predeterminado de Windows (se
   // cambia aquí mismo), "Mejorar voz", su volumen y silencio de Windows,
   // "Escuchar este dispositivo" y las apps que lo están usando.
+  import { tr } from "./i18n.svelte";
   import Column from "./Column.svelte";
   import DeviceSelect from "./DeviceSelect.svelte";
   import Icon from "./Icon.svelte";
@@ -14,54 +15,80 @@
   const MIC_COLOR = "#e879f9";
 
   /** Por qué el nivel solo se ve cuando otra app usa el micrófono. */
-  const METER_NOTES = {
-    privacy: {
-      text: "Windows no deja a Mixer abrir el micrófono: el nivel solo se ve cuando otra app lo usa.",
-      title: "Revisa Configuración de Windows > Privacidad y seguridad > Micrófono",
-    },
-    unavailable: {
-      text: "No se pudo abrir el micrófono (quizá otra app lo usa en exclusiva): el nivel solo se ve cuando otra app lo usa.",
-      title: "Mixer lo vuelve a intentar cada pocos segundos",
-    },
-    bluetooth: {
-      text: "Micrófono Bluetooth: el nivel solo se ve cuando otra app lo usa.",
-      title: "Mixer no lo abre: hacerlo pasaría tus audífonos al modo llamada, con peor sonido",
-    },
-  } as const;
+  function meterNote(kind: "privacy" | "unavailable" | "bluetooth"): { text: string; title: string } {
+    switch (kind) {
+      case "privacy":
+        return {
+          text: tr(
+            "Windows no deja a Mixer abrir el micrófono: el nivel solo se ve cuando otra app lo usa.",
+            "Windows won't let Mixer open the microphone: the level only shows while another app uses it.",
+          ),
+          title: tr(
+            "Revisa Configuración de Windows > Privacidad y seguridad > Micrófono",
+            "Check Windows Settings > Privacy & security > Microphone",
+          ),
+        };
+      case "unavailable":
+        return {
+          text: tr(
+            "No se pudo abrir el micrófono (quizá otra app lo usa en exclusiva): el nivel solo se ve cuando otra app lo usa.",
+            "Couldn't open the microphone (maybe another app uses it exclusively): the level only shows while another app uses it.",
+          ),
+          title: tr("Mixer lo vuelve a intentar cada pocos segundos", "Mixer tries again every few seconds"),
+        };
+      case "bluetooth":
+        return {
+          text: tr(
+            "Micrófono Bluetooth: el nivel solo se ve cuando otra app lo usa.",
+            "Bluetooth microphone: the level only shows while another app uses it.",
+          ),
+          title: tr(
+            "Mixer no lo abre: hacerlo pasaría tus audífonos al modo llamada, con peor sonido",
+            "Mixer doesn't open it: doing so would switch your headset to call mode, with worse sound",
+          ),
+        };
+    }
+  }
 
   const mic = $derived(mixer.data?.mic);
   const present = $derived(mic !== undefined && mic.defaultDeviceId !== null);
   const listenTitle = $derived(
     !mic?.policyAvailable
-      ? "Windows no permite cambiar \"Escuchar este dispositivo\" en este equipo"
+      ? tr(
+          'Windows no permite cambiar "Escuchar este dispositivo" en este equipo',
+          'Windows doesn\'t allow changing "Listen to this device" on this PC',
+        )
       : mic.listen
-        ? "Dejar de escucharte"
-        : "Escucharte por la salida de audio (\"Escuchar este dispositivo\" de Windows)",
+        ? tr("Dejar de escucharte", "Stop listening to yourself")
+        : tr(
+            'Escucharte por la salida de audio ("Escuchar este dispositivo" de Windows)',
+            'Hear yourself through the audio output (Windows "Listen to this device")',
+          ),
   );
 </script>
 
 {#if mic && mixer.confirmingVozInstall}
   <VozInstallDialog
-    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? "este micrófono"}
+    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? tr("este micrófono", "this microphone")}
   />
 {/if}
 
 {#if mic && mixer.vozPanelOpen}
   <VozPanel
-    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? "Micrófono"}
+    micName={mic.devices.find((d) => d.id === mic.defaultDeviceId)?.name ?? tr("Micrófono", "Microphone")}
   />
 {/if}
 
 {#if mic}
   <Column
-    title="Micrófono"
+    title={tr("Micrófono", "Microphone")}
     icon="mic"
     color={MIC_COLOR}
     volume={mic.volume ?? 0}
     muted={mic.muted}
     level={mixer.levels.mic}
     zone=":microfono"
-    zoneTitle="Lo están usando"
+    zoneTitle={tr("Lo están usando", "In use by")}
     apps={[]}
     icons={{ on: "mic", off: "micOff" }}
     inactive={!present || mic.volume === null}
@@ -81,7 +108,9 @@
         class:on={mic.listen}
         disabled={!present || !mic.policyAvailable}
         aria-pressed={mic.listen}
-        aria-label={mic.listen ? "Dejar de escuchar el micrófono" : "Escuchar el micrófono"}
+        aria-label={mic.listen
+          ? tr("Dejar de escuchar el micrófono", "Stop listening to the microphone")
+          : tr("Escuchar el micrófono", "Listen to the microphone")}
         title={listenTitle}
         onclick={() => mixer.toggleMicListen()}
       >
@@ -93,11 +122,13 @@
         <MicAppChip {app} color={MIC_COLOR} />
       {:else}
         <p class="empty">
-          {present ? "Ninguna app está usando el micrófono" : "No hay ningún micrófono conectado"}
+          {present
+            ? tr("Ninguna app está usando el micrófono", "No app is using the microphone")
+            : tr("No hay ningún micrófono conectado", "No microphone connected")}
         </p>
       {/each}
       {#if present && mic.meterNote}
-        {@const note = METER_NOTES[mic.meterNote]}
+        {@const note = meterNote(mic.meterNote)}
         <p class="note" title={note.title}>{note.text}</p>
       {/if}
     {/snippet}

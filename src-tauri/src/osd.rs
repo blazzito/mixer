@@ -66,7 +66,9 @@ impl Notice {
 
     fn payload(&self) -> serde_json::Value {
         match self {
-            Self::Mic { muted, .. } => json!({ "kind": "mic", "muted": muted }),
+            Self::Mic { muted, .. } => {
+                json!({ "kind": "mic", "muted": muted, "lang": crate::i18n::code() })
+            }
             Self::Volume(view) => json!({
                 "kind": "volume",
                 "name": view.name,
@@ -74,6 +76,7 @@ impl Notice {
                 "volume": view.volume,
                 "muted": view.muted,
                 "light": view.light,
+                "lang": crate::i18n::code(),
             }),
         }
     }

@@ -12,6 +12,7 @@
   import type { BandShape, VozBand, VozPreset } from "./api";
   import { FLAT, PRESETS, SOUND_PRESETS, sameBands } from "./eqpresets";
   import { bandDb, curveDb, hasGain, logFreqs } from "./eqmath";
+  import { locale, tr } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
 
@@ -44,12 +45,13 @@
   const DB_MAX = 15; // Rust acota cada banda a ±15 dB.
   const Q = { min: 0.3, max: 10 };
   const COLORS = ["#9ca3af", "#f59e0b", "#2dd4bf", "#818cf8", "#f472b6", "#38bdf8", "#f87171", "#a3e635"];
-  const SHAPES: { shape: BandShape; text: string }[] = [
-    { shape: "lowCut", text: "Paso alto" },
-    { shape: "lowShelf", text: "Graves (estante)" },
-    { shape: "peak", text: "Campana" },
-    { shape: "highShelf", text: "Agudos (estante)" },
-    { shape: "highCut", text: "Paso bajo" },
+  // El texto se lee al dibujar: cambia con el idioma.
+  const SHAPES: { shape: BandShape; readonly text: string }[] = [
+    { shape: "lowCut", get text() { return tr("Paso alto", "High-pass"); } },
+    { shape: "lowShelf", get text() { return tr("Graves (estante)", "Low shelf"); } },
+    { shape: "peak", get text() { return tr("Campana", "Bell"); } },
+    { shape: "highShelf", get text() { return tr("Agudos (estante)", "High shelf"); } },
+    { shape: "highCut", get text() { return tr("Paso bajo", "Low-pass"); } },
   ];
   const GRID_HZ = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000];
   const GRID_DB = [12, 6, 0, -6, -12];
@@ -58,6 +60,18 @@
     { name: "Medios", from: 250, to: 2000 },
     { name: "Agudos", from: 2000, to: 20_000 },
   ];
+  /** Nombre de una zona de "Tono rápido" en el idioma en uso. */
+  function zoneName(zone: (typeof ZONES)[number]): string {
+    switch (zone.name) {
+      case "Graves":
+        return tr("Graves", "Lows");
+      case "Medios":
+        return tr("Medios", "Mids");
+      default:
+        return tr("Agudos", "Highs");
+    }
+  }
+
   const TONE_MAX = 6;
   const FREQS = logFreqs(240);
   const PAD = { left: 34, right: 12, top: 12, bottom: 24 };
@@ -67,7 +81,7 @@
   // --- Texto -----------------------------------------------------------------
 
   const num = (v: number, digits: number): string =>
-    v.toLocaleString("es", { maximumFractionDigits: digits, minimumFractionDigits: 0 });
+    v.toLocaleString(locale(), { maximumFractionDigits: digits, minimumFractionDigits: 0 });
 
   function hzText(hz: number): string {
     return hz < 1000 ? `${Math.round(hz)} Hz` : `${num(hz / 1000, hz < 10_000 ? 1 : 0)} kHz`;
@@ -91,42 +105,42 @@
   function musicBandName(b: VozBand): string {
     switch (b.shape) {
       case "lowCut":
-        return "Corte de graves";
+        return tr("Corte de graves", "Low cut");
       case "highCut":
-        return "Corte de agudos";
+        return tr("Corte de agudos", "High cut");
       case "lowShelf":
-        return b.hz < 60 ? "Subgraves" : "Graves";
+        return b.hz < 60 ? tr("Subgraves", "Sub-bass") : tr("Graves", "Bass");
       case "highShelf":
-        return b.hz >= 8000 ? "Brillo" : "Agudos";
+        return b.hz >= 8000 ? tr("Brillo", "Sparkle") : tr("Agudos", "Treble");
       case "peak":
-        if (b.hz < 60) return "Subgraves";
-        if (b.hz < 250) return "Graves";
-        if (b.hz < 500) return "Cuerpo";
-        if (b.hz < 2000) return "Medios";
-        if (b.hz < 4000) return "Definición";
-        if (b.hz < 6000) return "Presencia";
-        if (b.hz < 12000) return "Brillo";
-        return "Aire";
+        if (b.hz < 60) return tr("Subgraves", "Sub-bass");
+        if (b.hz < 250) return tr("Graves", "Bass");
+        if (b.hz < 500) return tr("Cuerpo", "Body");
+        if (b.hz < 2000) return tr("Medios", "Mids");
+        if (b.hz < 4000) return tr("Definición", "Definition");
+        if (b.hz < 6000) return tr("Presencia", "Presence");
+        if (b.hz < 12000) return tr("Brillo", "Sparkle");
+        return tr("Aire", "Air");
     }
   }
 
   function voiceBandName(b: VozBand): string {
     switch (b.shape) {
       case "lowCut":
-        return "Corte de graves";
+        return tr("Corte de graves", "Low cut");
       case "highCut":
-        return "Corte de agudos";
+        return tr("Corte de agudos", "High cut");
       case "lowShelf":
-        return "Graves";
+        return tr("Graves", "Lows");
       case "highShelf":
-        return b.hz >= 8000 ? "Aire" : "Agudos";
+        return b.hz >= 8000 ? tr("Aire", "Air") : tr("Agudos", "Highs");
       case "peak":
-        if (b.hz < 250) return "Graves";
-        if (b.hz < 600) return "Encierro";
-        if (b.hz < 2000) return "Medios";
-        if (b.hz < 5000) return "Presencia";
-        if (b.hz < 9000) return "Sibilancia";
-        return "Aire";
+        if (b.hz < 250) return tr("Graves", "Lows");
+        if (b.hz < 600) return tr("Encierro", "Boxiness");
+        if (b.hz < 2000) return tr("Medios", "Mids");
+        if (b.hz < 5000) return tr("Presencia", "Presence");
+        if (b.hz < 9000) return tr("Sibilancia", "Sibilance");
+        return tr("Aire", "Air");
     }
   }
 
@@ -384,27 +398,27 @@
 <header>
   <button type="button" class="back" onclick={onback}>
     <Icon name="chevron" size={14} />
-    {sound ? "Mejorar sonido" : "Mejorar voz"}
+    {sound ? tr("Mejorar sonido", "Enhance sound") : tr("Mejorar voz", "Enhance voice")}
   </button>
-  <h2 id="voz-panel-title">Ecualizador</h2>
+  <h2 id="voz-panel-title">{tr("Ecualizador", "Equalizer")}</h2>
   <input
     type="checkbox"
     role="switch"
     checked={on}
-    aria-label="Ecualizador"
+    aria-label={tr("Ecualizador", "Equalizer")}
     onchange={(e) => onchange({ eq: e.currentTarget.checked })}
   />
   <span class="spacer"></span>
-  <button type="button" class="tool" disabled={!history.length} onclick={undo}>Deshacer</button>
-  <button type="button" class="tool" onclick={() => edit(copy(FLAT))}>Plano</button>
+  <button type="button" class="tool" disabled={!history.length} onclick={undo}>{tr("Deshacer", "Undo")}</button>
+  <button type="button" class="tool" onclick={() => edit(copy(FLAT))}>{tr("Plano", "Flat")}</button>
   <button
     type="button"
     class="tool"
     class:on={comparing}
     disabled={!on && !comparing}
     title={sound
-      ? "Mantén pulsado para oír el sonido sin el ecualizador"
-      : "Mantén pulsado para oír tu voz sin el ecualizador"}
+      ? tr("Mantén pulsado para oír el sonido sin el ecualizador", "Hold to hear the sound without the equalizer")
+      : tr("Mantén pulsado para oír tu voz sin el ecualizador", "Hold to hear your voice without the equalizer")}
     onpointerdown={(e) => {
       if (e.button === 0) compareStart();
     }}
@@ -422,7 +436,7 @@
     }}
     onblur={compareEnd}
   >
-    {comparing ? "Sin ecualizador…" : "Mantener para comparar"}
+    {comparing ? tr("Sin ecualizador…", "Without equalizer…") : tr("Mantener para comparar", "Hold to compare")}
   </button>
   {#if !sound}
   <button
@@ -431,11 +445,11 @@
     class:on={mic?.listen}
     disabled={!mic?.policyAvailable}
     aria-pressed={mic?.listen ?? false}
-    title="Escucharte por la salida de audio, con la mejora aplicada"
+    title={tr("Escucharte por la salida de audio, con la mejora aplicada", "Hear yourself through the audio output, with the enhancement applied")}
     onclick={() => mixer.toggleMicListen()}
   >
     <Icon name="headphones" size={15} />
-    Escucharme
+    {tr("Escucharme", "Hear myself")}
   </button>
   {/if}
   {#if saving}
@@ -450,8 +464,8 @@
       <input
         type="text"
         maxlength="24"
-        placeholder="Nombre del preajuste"
-        aria-label="Nombre del preajuste"
+        placeholder={tr("Nombre del preajuste", "Preset name")}
+        aria-label={tr("Nombre del preajuste", "Preset name")}
         autofocus
         bind:value={saveName}
         onkeydown={(e) => {
@@ -462,16 +476,16 @@
           }
         }}
       />
-      <button type="submit" class="tool" disabled={!saveName.trim()}>Guardar</button>
-      <button type="button" class="tool" onclick={() => (saving = false)}>Cancelar</button>
+      <button type="submit" class="tool" disabled={!saveName.trim()}>{tr("Guardar", "Save")}</button>
+      <button type="button" class="tool" onclick={() => (saving = false)}>{tr("Cancelar", "Cancel")}</button>
     </form>
   {:else}
-    <button type="button" class="tool" onclick={openSave}>Guardar preajuste…</button>
+    <button type="button" class="tool" onclick={openSave}>{tr("Guardar preajuste…", "Save preset…")}</button>
   {/if}
 </header>
 
-<div class="presets" role="group" aria-label="Preajustes">
-  <span class="label">Preajustes</span>
+<div class="presets" role="group" aria-label={tr("Preajustes", "Presets")}>
+  <span class="label">{tr("Preajustes", "Presets")}</span>
   {#each builtIn as p (p.name)}
     <button
       type="button"
@@ -491,8 +505,8 @@
       <button
         type="button"
         class="remove"
-        aria-label="Borrar el preajuste {p.name}"
-        title="Borrar"
+        aria-label={tr(`Borrar el preajuste ${p.name}`, `Delete the ${p.name} preset`)}
+        title={tr("Borrar", "Delete")}
         onclick={() => deletePreset(p.name)}
       >
         <Icon name="close" size={11} />
@@ -508,7 +522,7 @@
       width={gw}
       height={gh}
       role="application"
-      aria-label="Curva del ecualizador"
+      aria-label={tr("Curva del ecualizador", "Equalizer curve")}
       onpointermove={drag}
       onpointerup={endDrag}
       onpointercancel={endDrag}
@@ -516,7 +530,7 @@
       onwheel={wheel}
     >
       {#each ZONES as z (z.name)}
-        <text class="zone" x={(x(z.from) + x(z.to)) / 2} y={PAD.top + plotH - 8}>{z.name}</text>
+        <text class="zone" x={(x(z.from) + x(z.to)) / 2} y={PAD.top + plotH - 8}>{zoneName(z)}</text>
       {/each}
       {#each GRID_HZ as f (f)}
         <line class="grid" x1={x(f)} x2={x(f)} y1={PAD.top} y2={PAD.top + plotH} />
@@ -545,7 +559,7 @@
           style:--c={COLORS[i]}
           role="slider"
           tabindex="0"
-          aria-label="Banda {i + 1}: {bandName(b)}"
+          aria-label={tr(`Banda ${i + 1}: ${bandName(b)}`, `Band ${i + 1}: ${bandName(b)}`)}
           aria-valuemin={HZ.min}
           aria-valuemax={HZ.max}
           aria-valuenow={b.hz}
@@ -570,8 +584,8 @@
     </svg>
 
     <div class="legend" aria-hidden="true">
-      <span class="key curve-key"></span>Curva
-      {#if voice}<span class="key voice-key"></span>{sound ? "Lo que suena ahora" : "Tu voz ahora"}{/if}
+      <span class="key curve-key"></span>{tr("Curva", "Curve")}
+      {#if voice}<span class="key voice-key"></span>{sound ? tr("Lo que suena ahora", "What's playing now") : tr("Tu voz ahora", "Your voice now")}{/if}
     </div>
 
     {#if shown !== null}
@@ -589,12 +603,12 @@
   </div>
 
   <aside class="tone">
-    <h3>Tono rápido</h3>
+    <h3>{tr("Tono rápido", "Quick tone")}</h3>
     <div class="sliders">
       {#each ZONES as z (z.name)}
         {@const v = toneOf(z)}
         <label>
-          <span>{z.name}</span>
+          <span>{zoneName(z)}</span>
           <input
             type="range"
             min={-TONE_MAX}
@@ -609,7 +623,7 @@
         </label>
       {/each}
     </div>
-    <p>Mueven varias bandas a la vez.</p>
+    <p>{tr("Mueven varias bandas a la vez.", "They move several bands at once.")}</p>
   </aside>
 </div>
 
@@ -630,12 +644,12 @@
           type="checkbox"
           role="switch"
           checked={b.on}
-          aria-label="Banda {i + 1}"
+          aria-label={tr(`Banda ${i + 1}`, `Band ${i + 1}`)}
           onchange={(e) => editBand(i, { on: e.currentTarget.checked })}
         />
       </div>
       <select
-        aria-label="Tipo de la banda {i + 1}"
+        aria-label={tr(`Tipo de la banda ${i + 1}`, `Band ${i + 1} type`)}
         value={b.shape}
         onchange={(e) => editBand(i, { shape: e.currentTarget.value as BandShape })}
       >
@@ -644,26 +658,26 @@
         {/each}
       </select>
       <label>
-        Frecuencia
+        {tr("Frecuencia", "Frequency")}
         <span class="field">
           <input
             type="text"
             inputmode="numeric"
             value={b.hz}
-            aria-label="Frecuencia de la banda {i + 1} en Hz"
+            aria-label={tr(`Frecuencia de la banda ${i + 1} en Hz`, `Band ${i + 1} frequency in Hz`)}
             onchange={(e) => numberInput(e, String(b.hz), (v) => editBand(i, { hz: roundHz(v) }))}
           />Hz
         </span>
       </label>
       <label>
-        Ganancia
+        {tr("Ganancia", "Gain")}
         {#if hasGain(b.shape)}
           <span class="field">
             <input
               type="text"
               inputmode="decimal"
               value={num(b.db / 10, 1)}
-              aria-label="Ganancia de la banda {i + 1} en dB"
+              aria-label={tr(`Ganancia de la banda ${i + 1} en dB`, `Band ${i + 1} gain in dB`)}
               onchange={(e) => numberInput(e, num(b.db / 10, 1), (v) => editBand(i, { db: toTenths(v) }))}
             />dB
           </span>
@@ -672,13 +686,13 @@
         {/if}
       </label>
       <label>
-        Ancho (Q)
+        {tr("Ancho (Q)", "Width (Q)")}
         <span class="field">
           <input
             type="text"
             inputmode="decimal"
             value={num(b.q / 100, 2)}
-            aria-label="Ancho (Q) de la banda {i + 1}"
+            aria-label={tr(`Ancho (Q) de la banda ${i + 1}`, `Band ${i + 1} width (Q)`)}
             onchange={(e) => numberInput(e, num(b.q / 100, 2), (v) => editBand(i, { q: toHundredths(v) }))}
           />
         </span>
@@ -688,8 +702,10 @@
 </div>
 
 <footer>
-  Frecuencias de 20 Hz a 20 kHz · ±15 dB · Arrastra un punto · rueda = ancho (Q) · doble clic en un hueco =
-  encender una banda apagada ahí · doble clic en un punto = volverlo a 0 dB
+  {tr(
+    "Frecuencias de 20 Hz a 20 kHz · ±15 dB · Arrastra un punto · rueda = ancho (Q) · doble clic en un hueco = encender una banda apagada ahí · doble clic en un punto = volverlo a 0 dB",
+    "Frequencies from 20 Hz to 20 kHz · ±15 dB · Drag a point · wheel = width (Q) · double-click an empty spot = turn on a band that's off there · double-click a point = back to 0 dB",
+  )}
 </footer>
 
 <style>
