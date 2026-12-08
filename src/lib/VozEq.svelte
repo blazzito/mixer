@@ -82,8 +82,35 @@
     return SHAPES.find((s) => s.shape === shape)?.text ?? shape;
   }
 
-  /** Nombre de la banda según su tipo y frecuencia. */
+  /** Nombre de la banda según su tipo y frecuencia: con palabras de voz en
+   * Mejorar voz y de música en Mejorar sonido. */
   function bandName(b: VozBand): string {
+    return sound ? musicBandName(b) : voiceBandName(b);
+  }
+
+  function musicBandName(b: VozBand): string {
+    switch (b.shape) {
+      case "lowCut":
+        return "Corte de graves";
+      case "highCut":
+        return "Corte de agudos";
+      case "lowShelf":
+        return b.hz < 60 ? "Subgraves" : "Graves";
+      case "highShelf":
+        return b.hz >= 8000 ? "Brillo" : "Agudos";
+      case "peak":
+        if (b.hz < 60) return "Subgraves";
+        if (b.hz < 250) return "Graves";
+        if (b.hz < 500) return "Medios graves";
+        if (b.hz < 2000) return "Medios";
+        if (b.hz < 4000) return "Medios agudos";
+        if (b.hz < 6000) return "Presencia";
+        if (b.hz < 12000) return "Brillo";
+        return "Aire";
+    }
+  }
+
+  function voiceBandName(b: VozBand): string {
     switch (b.shape) {
       case "lowCut":
         return "Corte de graves";
