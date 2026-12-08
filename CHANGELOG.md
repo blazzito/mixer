@@ -3,6 +3,25 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.6.0
+
+- Apps a su canal solas: Mixer reconoce juegos (por la carpeta de Steam,
+  Epic, Riot, Xbox, GOG, EA, Ubisoft, Rockstar o Amazon), chat,
+  navegadores y música/video, y manda las apps nuevas al canal que recibe
+  ese tipo. Se elige en el editor de cada canal ("Apps automáticas");
+  En juego, Chat y Medios ya vienen configurados. Si una app termina
+  donde no quieres, muévela o devuélvela a "Sin asignar": Mixer lo
+  recuerda.
+- Deshabilitar dispositivos: en las listas de salidas y de micrófonos, la
+  X de cada uno lo deshabilita en Windows y pasa al grupo
+  "Deshabilitados", donde el check lo vuelve a habilitar.
+- Los dispositivos desconectados siguen en la lista, en amarillo y con
+  una advertencia. Un canal puede elegirlo y sonará cuando vuelva; la X
+  lo olvida.
+- El icono de la bandeja muestra el micrófono: insignia verde mientras
+  otra app lo usa y roja tachada si está silenciado, también con la
+  ventana cerrada.
+
 ## 0.5.0
 
 - Mejorar voz: un efecto propio de Mixer sobre tu micrófono, para todas
