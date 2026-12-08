@@ -91,7 +91,15 @@ Límites: no hace cancelación de eco, no se aplica a apps que abren el micrófo
 
 Lo mismo que Mejorar voz, pero sobre una salida: un efecto de audio de Windows de Mixer que procesa todo lo que suena por esos auriculares o altavoces, ya mezclado. Los bloques van en este orden: ecualizador, nivelar volumen, subir volumen (hasta 300 %) y un limitador final, que con la protección de oídos usa el tope que elijas. Con todo apagado, el sonido sale exactamente como entró.
 
-Se instala desde **Configuración > Dispositivos**, con el mismo ayudante y el mismo permiso de administrador que Mejorar voz. Va en el hueco de "efecto de punto final" de la salida, que suele estar libre: no toca los efectos del fabricante ni las mejoras de Windows (si ese hueco ya lo usa otro programa, no se cambia nada). El ayudante guarda copia de lo que cambia en `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, y los ajustes de cada salida van en `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Quitarlo** deja la salida como estaba, y **desinstalar Mixer** también lo quita.
+![Panel de Mejorar sonido](docs/screenshots/mejorar-sonido.png)
+
+![Ecualizador de Mejorar sonido, con lo que suena ahora](docs/screenshots/ecualizador-sonido.png)
+
+Se instala desde **Configuración > Dispositivos**, donde cada micrófono y salida tiene su tarjeta:
+
+![Configuración, sección Dispositivos](docs/screenshots/dispositivos.png)
+
+Usa el mismo ayudante y el mismo permiso de administrador que Mejorar voz. Va en el hueco de "efecto de punto final" de la salida, que suele estar libre: no toca los efectos del fabricante ni las mejoras de Windows (si ese hueco ya lo usa otro programa, no se cambia nada). El ayudante guarda copia de lo que cambia en `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, y los ajustes de cada salida van en `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Quitarlo** deja la salida como estaba, y **desinstalar Mixer** también lo quita.
 
 Límites: es por salida, no por app (todo lo que suena por esa salida pasa por el mismo efecto), y los juegos que usan la salida en modo exclusivo suenan sin él.
 

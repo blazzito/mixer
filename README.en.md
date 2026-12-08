@@ -93,7 +93,15 @@ Limits: no echo cancellation, it does not apply to apps that open the microphone
 
 The same as Mejorar voz, but on an output: a Windows audio effect made by Mixer that processes everything playing through those headphones or speakers, already mixed. The stages run in this order: equalizer, volume leveling, volume boost (up to 300%) and a final limiter, which with ear protection uses the ceiling you choose. With everything off, the sound comes out exactly as it went in.
 
-It is installed from **Configuración > Dispositivos** (Settings > Devices), with the same helper and the same administrator prompt as Mejorar voz. It goes into the output's "endpoint effect" slot, which is usually free: it does not touch the manufacturer's effects or Windows enhancements (if another program already uses that slot, nothing is changed). The helper backs up what it changes in `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, and each output's settings live in `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Removing it** leaves the output as it was, and **uninstalling Mixer** removes it too.
+![Mejorar sonido panel](docs/screenshots/mejorar-sonido.png)
+
+![Mejorar sonido equalizer, with what is playing now](docs/screenshots/ecualizador-sonido.png)
+
+It is installed from **Configuración > Dispositivos** (Settings > Devices), where each microphone and output has its card:
+
+![Settings, Devices section](docs/screenshots/dispositivos.png)
+
+It uses the same helper and the same administrator prompt as Mejorar voz. It goes into the output's "endpoint effect" slot, which is usually free: it does not touch the manufacturer's effects or Windows enhancements (if another program already uses that slot, nothing is changed). The helper backs up what it changes in `HKLM\SOFTWARE\Mixer\Sonido\Respaldo`, and each output's settings live in `HKLM\SOFTWARE\Mixer\Sonido\Salidas`. **Removing it** leaves the output as it was, and **uninstalling Mixer** removes it too.
 
 Limits: it is per output, not per app (everything playing through that output goes through the same effect), and games that use the output in exclusive mode play without it.
 
