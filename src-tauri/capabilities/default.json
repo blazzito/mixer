@@ -30,6 +30,7 @@
     "allow-window-is-maximized",
     "allow-window-ready",
     "allow-set-mic-device",
+    "allow-set-device-enabled",
     "allow-set-mic-volume",
     "allow-set-mic-mute",
     "allow-set-mic-listen",

@@ -64,6 +64,9 @@ const MIC_POLICY_UNAVAILABLE: &str =
     "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.";
 const MIC_CHANGE_FAILED: &str = "Windows no dejó hacer el cambio en el micrófono.";
 const NO_MIC: &str = "No hay ningún micrófono conectado.";
+const DEVICE_POLICY_UNAVAILABLE: &str =
+    "Windows no permite habilitar ni deshabilitar dispositivos en este equipo.";
+const DEVICE_ENABLE_FAILED: &str = "Windows no dejó habilitar o deshabilitar el dispositivo.";
 const VOZ_CHANGE_FAILED: &str = "No se pudo cambiar Mejorar voz.";
 const DIAL_FAILED: &str =
     "Windows no dejó que Mixer tome las teclas de volumen: el dial sigue moviendo el Maestro.";
@@ -191,6 +194,11 @@ pub enum Request {
     },
     SetMicMute {
         muted: bool,
+    },
+    /// Habilita o deshabilita en Windows una salida o un micrófono.
+    SetDeviceEnabled {
+        device_id: String,
+        enabled: bool,
     },
     /// "Escuchar este dispositivo" del micrófono predeterminado.
     SetMicListen {
@@ -383,6 +391,8 @@ struct StateView<'a> {
     master: MasterView,
     channels: Vec<ChannelView<'a>>,
     devices: &'a [DeviceInfo],
+    /// Salidas deshabilitadas en Windows (se pueden volver a habilitar).
+    disabled_devices: &'a [DeviceInfo],
     default_device_id: Option<&'a str>,
     apps: &'a [AppView],
     settings: &'a Settings,
@@ -427,6 +437,8 @@ pub struct MicAppView {
 #[serde(rename_all = "camelCase")]
 struct MicView<'a> {
     devices: &'a [DeviceInfo],
+    /// Micrófonos deshabilitados en Windows.
+    disabled_devices: &'a [DeviceInfo],
     /// Micrófono predeterminado de Windows (el que maneja la columna).
     default_device_id: Option<&'a str>,
     /// `None` si no hay micrófono o Windows no deja leer su volumen.
@@ -464,6 +476,7 @@ struct NotesView {
 #[serde(rename_all = "camelCase")]
 struct DevicesView<'a> {
     devices: &'a [DeviceInfo],
+    disabled_devices: &'a [DeviceInfo],
     default_device_id: Option<&'a str>,
 }
 
@@ -522,6 +535,7 @@ struct Engine<'com, U: UiSink> {
     _device_watch: Option<DeviceWatch<'com>>,
     policy: Option<AudioPolicy<'com>>,
     outputs: Vec<DeviceInfo>,
+    disabled_outputs: Vec<DeviceInfo>,
     default_output: Option<String>,
     hubs: Vec<DeviceSessions<'com>>,
     /// Sesiones vivas por id de instancia.
@@ -540,6 +554,7 @@ struct Engine<'com, U: UiSink> {
     master: Option<OutputMaster<'com>>,
     device_policy: Option<DevicePolicy<'com>>,
     inputs: Vec<DeviceInfo>,
+    disabled_inputs: Vec<DeviceInfo>,
     mic: Option<Mic<'com>>,
     /// Por qué no se pudo abrir el micrófono para el medidor.
     meter_note: Option<MeterNote>,
@@ -600,6 +615,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             _device_watch: device_watch,
             policy,
             outputs: Vec::new(),
+            disabled_outputs: Vec::new(),
             default_output: None,
             hubs: Vec::new(),
             sessions: HashMap::new(),
@@ -614,6 +630,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             master: None,
             device_policy,
             inputs: Vec::new(),
+            disabled_inputs: Vec::new(),
             mic: None,
             meter_note: None,
             window_focused: false,
@@ -1052,6 +1069,36 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.with_mic_volume(|v| v.set_muted(muted))?;
                 return Ok(Value::Null);
             }
+            Request::SetDeviceEnabled { device_id, enabled } => {
+                // Solo dispositivos que Mixer muestra: deshabilitar uno activo
+                // o habilitar uno deshabilitado.
+                let (now, other) = if enabled {
+                    (&self.disabled_outputs, &self.disabled_inputs)
+                } else {
+                    (&self.outputs, &self.inputs)
+                };
+                let known = |list: &[DeviceInfo]| {
+                    list.iter().any(|d| d.id.eq_ignore_ascii_case(&device_id))
+                };
+                if !state::is_plausible_device_id(&device_id) || !(known(now) || known(other)) {
+                    return Err(ConfigError::UnknownDevice(device_id));
+                }
+                let policy = self
+                    .device_policy
+                    .as_ref()
+                    .ok_or(ConfigError::Audio(DEVICE_POLICY_UNAVAILABLE))?;
+                let result = policy.set_enabled(&device_id, enabled);
+                // Windows también avisa (OnDeviceStateChanged), pero así la
+                // lista cambia ya, sin esperar al siguiente lote.
+                self.refresh_devices();
+                self.refresh_inputs();
+                self.emit_mic();
+                result.map_err(|e| {
+                    logs::warn(&format!("No se pudo habilitar/deshabilitar {device_id}: {e}"));
+                    ConfigError::Audio(DEVICE_ENABLE_FAILED)
+                })?;
+                return Ok(Value::Null);
+            }
             Request::SetMicListen { enabled } => {
                 let policy = self
                     .device_policy
@@ -1369,6 +1416,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Ok(outputs) => self.outputs = outputs,
             Err(e) => logs::warn(&format!("No se pudo listar las salidas: {e}")),
         }
+        match self.devices.disabled_outputs() {
+            Ok(disabled) => self.disabled_outputs = disabled,
+            Err(e) => logs::warn(&format!("No se pudo listar las salidas deshabilitadas: {e}")),
+        }
         match self.devices.default_output_id() {
             Ok(default) => self.default_output = default,
             // Un error pasajero no cambia el Maestro: se conserva el actual.
@@ -1400,6 +1451,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
         let view = DevicesView {
             devices: &self.outputs,
+            disabled_devices: &self.disabled_outputs,
             default_device_id: self.default_output.as_deref(),
         };
         self.ui.emit(
@@ -1428,6 +1480,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
         match self.devices.inputs() {
             Ok(inputs) => self.inputs = inputs,
             Err(e) => logs::warn(&format!("No se pudo listar los micrófonos: {e}")),
+        }
+        match self.devices.disabled_inputs() {
+            Ok(disabled) => self.disabled_inputs = disabled,
+            Err(e) => logs::warn(&format!("No se pudo listar los micrófonos deshabilitados: {e}")),
         }
         let default = match self.devices.default_input_id() {
             Ok(default) => default,
@@ -1587,6 +1643,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
         let volume = self.mic.as_ref().and_then(|m| m.volume.as_ref());
         MicView {
             devices: &self.inputs,
+            disabled_devices: &self.disabled_inputs,
             default_device_id: self.mic.as_ref().map(|m| m.endpoint.id.as_str()),
             volume: volume.and_then(|v| v.level().ok()),
             muted: volume.is_some_and(|v| v.muted().unwrap_or(false)),
@@ -1975,6 +2032,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             master: self.master_view(),
             channels,
             devices: &self.outputs,
+            disabled_devices: &self.disabled_outputs,
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,

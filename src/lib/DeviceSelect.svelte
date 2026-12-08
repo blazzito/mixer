@@ -4,6 +4,10 @@
   // El menú usa la API "popover" (capa superior: no lo recorta la columna).
   // Sin `channel` es el selector del micrófono: lista las entradas y elegir
   // una la hace la predeterminada de Windows (no hay opción "Predeterminado").
+  // Cada dispositivo tiene una X que lo deshabilita en Windows (como el panel
+  // de Sonido); los deshabilitados van en un grupo plegado al final, con un
+  // check para habilitarlos de nuevo.
+  import { tick } from "svelte";
   import type { Channel, Device } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
   import Icon from "./Icon.svelte";
@@ -18,18 +22,25 @@
   let trigger: HTMLButtonElement | undefined = $state();
   let menu: HTMLDivElement | undefined = $state();
   let open = $state(false);
+  let showDisabled = $state(false);
   // Al presionar el botón con el menú abierto, el navegador ya lo cierra
   // (clic fuera del popover) antes del clic: sin esto se volvería a abrir.
   let openAtPointerDown: boolean | null = null;
 
   const mic = $derived(channel === null ? (mixer.data?.mic ?? null) : null);
   const devices = $derived(mic ? mic.devices : (mixer.data?.devices ?? []));
+  const disabledDevices = $derived(
+    mic ? mic.disabledDevices : (mixer.data?.disabledDevices ?? []),
+  );
+  // Habilitar y deshabilitar usan la misma interfaz de Windows que el micrófono.
+  const canToggle = $derived(mixer.data?.mic.policyAvailable ?? false);
   const current = $derived(
     channel
       ? mixer.deviceOf(channel)
       : devices.find((d) => d.id.toLowerCase() === mic?.defaultDeviceId?.toLowerCase()),
   );
   const disconnected = $derived(channel !== null && mixer.isDisconnected(channel));
+  const deviceOff = $derived(channel !== null && mixer.isDeviceDisabled(channel));
   const disabled = $derived(
     channel ? !mixer.data?.policyAvailable : !mic?.policyAvailable || devices.length === 0,
   );
@@ -38,7 +49,9 @@
   );
 
   const label = $derived(
-    disconnected
+    deviceOff
+      ? "Deshabilitado"
+      : disconnected
       ? "Desconectado"
       : current
         ? shortDeviceName(current.name)
@@ -53,7 +66,9 @@
     channel
       ? disabled
         ? "Windows no permite cambiar la salida por aplicación en este equipo"
-        : disconnected
+        : deviceOff
+          ? "El dispositivo de este canal está deshabilitado en Windows: sus apps usan el predeterminado. Puedes habilitarlo desde esta lista"
+          : disconnected
           ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado hasta que vuelva"
           : current
             ? current.name
@@ -126,6 +141,17 @@
   function isCurrent(device: Device): boolean {
     return current?.id === device.id;
   }
+
+  /** Lo deshabilita o habilita en Windows; el menú sigue abierto. */
+  function setEnabled(device: Device, enabled: boolean): void {
+    mixer.setDeviceEnabled(device.id, enabled, channel === null);
+    void tick().then(place);
+  }
+
+  function toggleDisabledGroup(): void {
+    showDisabled = !showDisabled;
+    void tick().then(place);
+  }
 </script>
 
 <button
@@ -178,19 +204,63 @@
     <div class="separator"></div>
   {/if}
   {#each devices as device (device.id)}
+    <div class="row">
+      <button
+        type="button"
+        class="item"
+        role="menuitemradio"
+        aria-checked={isCurrent(device)}
+        title={device.name}
+        onclick={() => choose(device.id)}
+      >
+        <Icon name={deviceIcon(device)} size={15} />
+        <span class="name">{shortDeviceName(device.name)}</span>
+        {#if isCurrent(device)}<span class="check"><Icon name="check" size={14} /></span>{/if}
+      </button>
+      {#if canToggle}
+        <button
+          type="button"
+          class="row-action"
+          title="Deshabilitar en Windows"
+          aria-label={`Deshabilitar ${device.name} en Windows`}
+          onclick={() => setEnabled(device, false)}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      {/if}
+    </div>
+  {/each}
+  {#if disabledDevices.length > 0}
+    <div class="separator"></div>
     <button
       type="button"
-      class="item"
-      role="menuitemradio"
-      aria-checked={isCurrent(device)}
-      title={device.name}
-      onclick={() => choose(device.id)}
+      class="group"
+      aria-expanded={showDisabled}
+      onclick={toggleDisabledGroup}
     >
-      <Icon name={deviceIcon(device)} size={15} />
-      <span class="name">{shortDeviceName(device.name)}</span>
-      {#if isCurrent(device)}<span class="check"><Icon name="check" size={14} /></span>{/if}
+      <span class="name">Deshabilitados ({disabledDevices.length})</span>
+      <span class="chevron" class:up={showDisabled}><Icon name="chevron" size={14} /></span>
     </button>
-  {/each}
+    {#if showDisabled}
+      {#each disabledDevices as device (device.id)}
+        <div class="row off" title={`${device.name} (deshabilitado en Windows)`}>
+          <Icon name={deviceIcon(device)} size={15} />
+          <span class="name">{shortDeviceName(device.name)}</span>
+          {#if canToggle}
+            <button
+              type="button"
+              class="row-action enable"
+              title="Habilitar en Windows"
+              aria-label={`Habilitar ${device.name} en Windows`}
+              onclick={() => setEnabled(device, true)}
+            >
+              <Icon name="check" size={14} />
+            </button>
+          {/if}
+        </div>
+      {/each}
+    {/if}
+  {/if}
 </div>
 
 <style>
@@ -253,8 +323,91 @@
     transition: transform 120ms;
   }
 
-  .open .chevron {
+  .open .chevron,
+  .chevron.up {
     transform: rotate(180deg);
+  }
+
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  /* La X sale al pasar por la fila (o con el foco), encima del final de la
+   * opción, sin mover el texto. */
+  .row-action {
+    position: absolute;
+    right: var(--space-1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  .row:hover .row-action,
+  .row-action:focus-visible {
+    opacity: 1;
+  }
+
+  .row-action:hover,
+  .row-action:focus-visible {
+    background: var(--overlay-1);
+    color: var(--text-strong);
+    outline: none;
+  }
+
+  .row:has(.row-action) .item {
+    padding-right: 32px;
+  }
+
+  .row.off {
+    gap: var(--space-2);
+    height: 32px;
+    padding: 0 32px 0 var(--space-2);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+  }
+
+  .row.off .row-action {
+    opacity: 1;
+  }
+
+  .row-action.enable:hover,
+  .row-action.enable:focus-visible {
+    color: color-mix(in srgb, var(--color, var(--master)) var(--accent-text-mix), #000);
+  }
+
+  .group {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    height: 28px;
+    padding: 0 var(--space-2);
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .group:hover,
+  .group:focus-visible {
+    background: var(--overlay-1);
+    color: var(--text);
+    outline: none;
   }
 
   /* El popover del navegador viene centrado: se coloca a mano bajo el botón. */

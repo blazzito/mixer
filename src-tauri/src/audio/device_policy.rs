@@ -1,5 +1,6 @@
-//! Micrófono predeterminado y "Escuchar este dispositivo" con `IPolicyConfig`
-//! (no documentada), y la propiedad de "Escuchar" (tampoco documentada).
+//! Micrófono predeterminado, "Escuchar este dispositivo" y habilitar o
+//! deshabilitar dispositivos con `IPolicyConfig` (no documentada), y la
+//! propiedad de "Escuchar" (tampoco documentada).
 //!
 //! Es una interfaz NO documentada de Windows: la que usa el panel de Sonido
 //! (mmsys.cpl) para "Establecer como predeterminado" y para guardar las
@@ -24,7 +25,9 @@
 //!   dos funcionan: GetPropertyValue devolvió el nombre correcto de cada
 //!   micrófono y SetPropertyValue activó y desactivó "Escuchar". Por eso aquí
 //!   se declaran con `bFxStore`. SetDefaultEndpoint no depende de eso: su
-//!   posición en la vtable es la misma en las dos variantes.
+//!   posición en la vtable es la misma en las dos variantes, igual que la de
+//!   SetEndpointVisibility (la que usa "Deshabilitar" en el panel de Sonido;
+//!   `bVisible` es un INT: 0 deshabilita, 1 habilita).
 //!
 //! Si Windows no entrega esta interfaz, [`DevicePolicy::new`] falla y la app
 //! sigue sin poder cambiar el micrófono ni "Escuchar" (el resto funciona).
@@ -65,7 +68,7 @@ const PKEY_LISTEN_ENABLED: PROPERTYKEY = PROPERTYKEY {
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 /// Posiciones: 0-2 IUnknown, 3-10 los 8 métodos sin usar, 11 GetPropertyValue,
-/// 12 SetPropertyValue, 13 SetDefaultEndpoint. Los métodos sin usar nunca se
+/// 12 SetPropertyValue, 13 SetDefaultEndpoint, 14 SetEndpointVisibility. Los métodos sin usar nunca se
 /// llaman: solo ocupan su lugar para que los demás caigan donde deben.
 #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
 unsafe trait IPolicyConfig: IUnknown {
@@ -94,6 +97,7 @@ unsafe trait IPolicyConfig: IUnknown {
         value: *const PROPVARIANT,
     ) -> HRESULT;
     unsafe fn SetDefaultEndpoint(&self, device_id: PCWSTR, role: ERole) -> HRESULT;
+    unsafe fn SetEndpointVisibility(&self, device_id: PCWSTR, visible: i32) -> HRESULT;
 }
 
 /// Acceso seguro a `IPolicyConfig`. No es `Send`.
@@ -136,6 +140,20 @@ impl<'com> DevicePolicy<'com> {
                 .ctx("IPolicyConfig::SetDefaultEndpoint")?;
         }
         Ok(())
+    }
+
+    /// Habilita o deshabilita un dispositivo en Windows, como "Deshabilitar"
+    /// del panel de Sonido: deshabilitado no suena ni lo ve ninguna app.
+    pub fn set_enabled(&self, device_id: &str, enabled: bool) -> AudioResult<()> {
+        let id = checked_id(device_id)?;
+        // SAFETY: `inner` está vivo; `id` es una cadena terminada en NUL que
+        // vive más que la llamada (la API no se queda con ella).
+        unsafe {
+            self.inner
+                .SetEndpointVisibility(PCWSTR(id.as_ptr()), i32::from(enabled))
+        }
+        .ok()
+        .ctx("IPolicyConfig::SetEndpointVisibility")
     }
 
     /// Activa o desactiva "Escuchar este dispositivo" de una entrada (suena

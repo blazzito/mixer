@@ -30,6 +30,7 @@ fn main() {
         "window_is_maximized",
         "window_ready",
         "set_mic_device",
+        "set_device_enabled",
         "set_mic_volume",
         "set_mic_mute",
         "set_mic_listen",

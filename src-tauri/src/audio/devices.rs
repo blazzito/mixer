@@ -3,7 +3,7 @@
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
     MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, eCapture, eCommunications, eConsole,
     eRender,
 };
@@ -131,6 +131,23 @@ impl<'com> DeviceEnumerator<'com> {
         Self::infos(self.active(eCapture)?, DeviceKind::input_from_form_factor)
     }
 
+    /// Salidas deshabilitadas en Windows (panel de Sonido o Mixer): no
+    /// suenan ni las ve ninguna app hasta habilitarlas de nuevo.
+    pub fn disabled_outputs(&self) -> AudioResult<Vec<DeviceInfo>> {
+        Self::infos(
+            self.by_state(eRender, DEVICE_STATE_DISABLED)?,
+            DeviceKind::from_form_factor,
+        )
+    }
+
+    /// Micrófonos deshabilitados en Windows.
+    pub fn disabled_inputs(&self) -> AudioResult<Vec<DeviceInfo>> {
+        Self::infos(
+            self.by_state(eCapture, DEVICE_STATE_DISABLED)?,
+            DeviceKind::input_from_form_factor,
+        )
+    }
+
     fn infos(
         devices: Vec<(String, IMMDevice)>,
         kind: fn(u32) -> DeviceKind,
@@ -188,8 +205,16 @@ impl<'com> DeviceEnumerator<'com> {
     }
 
     fn active(&self, flow: EDataFlow) -> AudioResult<Vec<(String, IMMDevice)>> {
-        // SAFETY: `inner` es válido; el flujo y DEVICE_STATE_ACTIVE son valores documentados.
-        let collection = unsafe { self.inner.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }
+        self.by_state(flow, DEVICE_STATE_ACTIVE)
+    }
+
+    fn by_state(
+        &self,
+        flow: EDataFlow,
+        state: DEVICE_STATE,
+    ) -> AudioResult<Vec<(String, IMMDevice)>> {
+        // SAFETY: `inner` es válido; el flujo y el estado son valores documentados.
+        let collection = unsafe { self.inner.EnumAudioEndpoints(flow, state) }
             .ctx("EnumAudioEndpoints")?;
         // SAFETY: `collection` es un IMMDeviceCollection válido.
         let count = unsafe { collection.GetCount() }.ctx("IMMDeviceCollection::GetCount")?;

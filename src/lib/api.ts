@@ -163,6 +163,8 @@ export interface VozSettings {
 /** Micrófono predeterminado de Windows (columna Micrófono). */
 export interface MicState {
   devices: Device[];
+  /** Micrófonos deshabilitados en Windows. */
+  disabledDevices: Device[];
   defaultDeviceId: string | null;
   /** null si no hay micrófono o Windows no deja leer su volumen. */
   volume: number | null;
@@ -183,6 +185,8 @@ export interface MixerState {
   master: Master;
   channels: Channel[];
   devices: Device[];
+  /** Salidas deshabilitadas en Windows. */
+  disabledDevices: Device[];
   defaultDeviceId: string | null;
   apps: AppInfo[];
   settings: Settings;
@@ -200,6 +204,7 @@ export interface MixerState {
 
 export interface DevicesPayload {
   devices: Device[];
+  disabledDevices: Device[];
   defaultDeviceId: string | null;
 }
 
@@ -294,6 +299,9 @@ export const api = {
   // Micrófono (siempre el predeterminado de Windows).
   /** Lo hace el predeterminado de Windows; devuelve el estado nuevo. */
   setMicDevice: (deviceId: string) => invoke<MicState>("set_mic_device", { deviceId }),
+  /** Habilita o deshabilita en Windows una salida o un micrófono. */
+  setDeviceEnabled: (deviceId: string, enabled: boolean) =>
+    invoke("set_device_enabled", { deviceId, enabled }),
   setMicVolume: (volume: number) => invoke("set_mic_volume", { volume }),
   setMicMute: (muted: boolean) => invoke("set_mic_mute", { muted }),
   setMicListen: (enabled: boolean) => invoke("set_mic_listen", { enabled }),

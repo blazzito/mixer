@@ -35,6 +35,7 @@ pub const NAMES: &[&str] = &[
     "window_is_maximized",
     "window_ready",
     "set_mic_device",
+    "set_device_enabled",
     "set_mic_volume",
     "set_mic_mute",
     "set_mic_listen",
@@ -185,6 +186,17 @@ pub fn dismiss_update_notes(engine: State<'_, EngineHandle>) {
 #[tauri::command]
 pub async fn set_mic_device(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
     call(engine, Request::SetMicDevice { device_id }).await
+}
+
+/// Habilita o deshabilita en Windows una salida o un micrófono (como el
+/// panel de Sonido). Solo dispositivos de las listas de Mixer.
+#[tauri::command]
+pub async fn set_device_enabled(
+    engine: State<'_, EngineHandle>,
+    device_id: String,
+    enabled: bool,
+) -> Reply {
+    call(engine, Request::SetDeviceEnabled { device_id, enabled }).await
 }
 
 #[tauri::command]

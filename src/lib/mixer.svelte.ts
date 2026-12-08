@@ -104,9 +104,10 @@ class Mixer {
           if (this.data) this.data.apps = this.#withPendingAssigns(apps);
           this.#noteHeard(apps);
         }),
-        events.onDevices(({ devices, defaultDeviceId }) => {
+        events.onDevices(({ devices, disabledDevices, defaultDeviceId }) => {
           if (!this.data) return;
           this.data.devices = devices;
+          this.data.disabledDevices = disabledDevices;
           this.data.defaultDeviceId = defaultDeviceId;
         }),
         events.onLevels((payload) => {
@@ -206,6 +207,30 @@ class Mixer {
 
   isDisconnected(channel: Channel): boolean {
     return channel.deviceId !== null && this.deviceOf(channel) === undefined;
+  }
+
+  /** La salida del canal está deshabilitada en Windows (no desconectada). */
+  isDeviceDisabled(channel: Channel): boolean {
+    const id = channel.deviceId?.toLowerCase();
+    return (
+      id !== undefined &&
+      (this.data?.disabledDevices ?? []).some((d) => d.id.toLowerCase() === id)
+    );
+  }
+
+  /** Habilita o deshabilita en Windows una salida (`mic = false`) o un
+   * micrófono. Se mueve ya de lista; los avisos de Windows confirman. */
+  setDeviceEnabled(deviceId: string, enabled: boolean, mic: boolean): void {
+    const holder = mic ? this.data?.mic : this.data;
+    if (!holder) return;
+    const [from, to] = enabled
+      ? [holder.disabledDevices, holder.devices]
+      : [holder.devices, holder.disabledDevices];
+    const index = from.findIndex((d) => d.id === deviceId);
+    if (index < 0) return;
+    const [device] = from.splice(index, 1);
+    if (device) to.push(device);
+    this.#send(`enable:${deviceId}`, () => api.setDeviceEnabled(deviceId, enabled));
   }
 
   defaultDeviceName(): string | null {

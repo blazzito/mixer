@@ -113,6 +113,7 @@ pub fn run() -> Result<(), String> {
             commands::window_is_maximized,
             commands::window_ready,
             commands::set_mic_device,
+            commands::set_device_enabled,
             commands::set_mic_volume,
             commands::set_mic_mute,
             commands::set_mic_listen,
