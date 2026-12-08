@@ -5,6 +5,13 @@ Mixer shows the new version's section in its language when it opens after
 an update, and `scripts/release.ps1` publishes both as the release notes.
 Versions before 0.7.0 only have Spanish notes.
 
+## 0.8.0
+
+- Mixer in English: choose the language in Settings > General
+  (Automatic uses the Windows one, Español or English). It applies right
+  away in every window and in the tray menu.
+- From this version on, what's new in each version also comes in English.
+
 ## 0.7.1
 
 - The Enhance sound equalizer names its bands with music words:

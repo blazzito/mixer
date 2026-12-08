@@ -3,6 +3,13 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.8.0
+
+- Mixer en inglés: en Configuración > General elige el idioma
+  (Automático usa el de Windows, Español o English). Se aplica al
+  momento en todas las ventanas y en el menú de la bandeja.
+- Las novedades de cada versión, desde esta, también en inglés.
+
 ## 0.7.1
 
 - El ecualizador de Mejorar sonido nombra las bandas con palabras de
