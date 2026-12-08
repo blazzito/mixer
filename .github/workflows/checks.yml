@@ -1,0 +1,85 @@
+# Comprobaciones de cada push y pull request: lo mismo que se corre a mano
+# antes de publicar (ver README, "Compilar desde el código"). No prueba el
+# audio real: las máquinas de GitHub no tienen dispositivos de sonido.
+name: Comprobaciones
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Solo lectura del repositorio: no publica ni escribe nada.
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            voz -> target
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Interfaz (svelte-check y tsc)
+        run: |
+          npm ci
+          npm run check
+
+      - name: npm audit
+        run: npm audit
+
+      # La app necesita la interfaz compilada y el ayudante de Mejorar voz
+      # (Tauri comprueba que sus recursos existan, también en debug).
+      - name: Compilar interfaz y Mejorar voz
+        run: |
+          npm run build
+          npm run build:voz
+
+      - name: Mejorar voz (clippy y pruebas)
+        working-directory: voz
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: App (clippy y pruebas)
+        working-directory: src-tauri
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Auditoría de dependencias (app)
+        working-directory: src-tauri
+        run: |
+          cargo audit
+          cargo deny check
+
+      - name: Auditoría de dependencias (Mejorar voz)
+        working-directory: voz
+        run: |
+          cargo audit
+          cargo deny check
