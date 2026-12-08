@@ -7,6 +7,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod appkind;
 #[allow(unsafe_code)]
 pub mod audio;
 pub mod autostart;

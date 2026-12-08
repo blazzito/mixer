@@ -10,6 +10,7 @@ import {
   events,
   type AppInfo,
   type Channel,
+  type AppKind,
   type ChannelPatch,
   type Device,
   type LevelsPayload,
@@ -507,6 +508,23 @@ class Mixer {
         this.#ifChannel(id, (c) => api.updateChannel(id, { [field]: c[field] })),
       );
     }
+  }
+
+  /** Tipos de app que el canal recibe solo. Cada tipo va a un solo canal:
+   * se quita de los otros. Puede asignar apps que ya suenan, así que luego
+   * se pide el estado completo. */
+  async setChannelKinds(id: string, kinds: AppKind[]): Promise<void> {
+    if (!this.data) return;
+    for (const channel of this.data.channels) {
+      channel.autoKinds =
+        channel.id === id ? kinds : channel.autoKinds.filter((k) => !kinds.includes(k));
+    }
+    try {
+      await this.#serial(() => api.setChannelKinds(id, kinds));
+    } catch (e) {
+      this.#fail(e);
+    }
+    await this.#loadState();
   }
 
   /** Borra el canal; sus apps vuelven a "Sin asignar" (y al predeterminado). */

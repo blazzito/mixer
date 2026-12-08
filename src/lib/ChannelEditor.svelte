@@ -2,9 +2,9 @@
   // Editor de un canal: nombre, color, ícono y eliminar. Los cambios se
   // aplican al momento (Rust valida cada uno).
   import { untrack } from "svelte";
-  import type { Channel } from "./api";
+  import type { AppKind, Channel } from "./api";
   import Icon from "./Icon.svelte";
-  import { CHANNEL_ICONS, ICON_LABELS, iconOrDefault } from "./icons";
+  import { CHANNEL_ICONS, ICON_LABELS, iconOrDefault, type IconName } from "./icons";
   import { MAX_CHANNEL_NAME, mixer, PALETTE } from "./mixer.svelte";
 
   let { channel, onclose }: { channel: Channel; onclose: () => void } = $props();
@@ -29,6 +29,26 @@
       !/\p{Cc}/u.test(trimmed),
   );
   const apps = $derived(mixer.appsIn(channel.id).length);
+
+  const KINDS: { kind: AppKind; label: string; icon: IconName }[] = [
+    { kind: "game", label: "Juegos", icon: "gamepad" },
+    { kind: "chat", label: "Chat", icon: "chat" },
+    { kind: "browser", label: "Navegadores", icon: "globe" },
+    { kind: "media", label: "Música y video", icon: "music" },
+  ];
+
+  /** Canal que recibe hoy ese tipo, si no es este. */
+  function ownerOf(kind: AppKind): string | null {
+    const owner = mixer.data?.channels.find((c) => c.id !== channel.id && c.autoKinds.includes(kind));
+    return owner?.name ?? null;
+  }
+
+  function toggleKind(kind: AppKind): void {
+    const kinds = channel.autoKinds.includes(kind)
+      ? channel.autoKinds.filter((k) => k !== kind)
+      : [...channel.autoKinds, kind];
+    void mixer.setChannelKinds(channel.id, kinds);
+  }
 
   // Al abrir: el foco va al nombre, ya seleccionado para reescribirlo.
   $effect(() => {
@@ -162,6 +182,37 @@
       </div>
     </fieldset>
 
+    <fieldset>
+      <legend>Apps automáticas</legend>
+      <div class="kinds">
+        {#each KINDS as { kind, label, icon } (kind)}
+          {@const owner = ownerOf(kind)}
+          <button
+            type="button"
+            class="kind"
+            class:selected={channel.autoKinds.includes(kind)}
+            aria-pressed={channel.autoKinds.includes(kind)}
+            title={channel.autoKinds.includes(kind)
+              ? `Las apps de este tipo llegan solas a ${channel.name}`
+              : owner
+                ? `Ahora van a ${owner}: elegirlo las trae aquí`
+                : `Nadie las recibe: elegirlo las trae aquí`}
+            onclick={() => toggleKind(kind)}
+          >
+            <Icon name={icon} size={15} />
+            <span class="kind-name">{label}</span>
+            {#if !channel.autoKinds.includes(kind) && owner}
+              <span class="owner">en {owner}</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+      <p class="note">
+        Las apps nuevas de estos tipos llegan solas a este canal. Si mueves una a mano, manda tu
+        elección.
+      </p>
+    </fieldset>
+
     <footer>
       <button type="button" class="delete" class:confirming onclick={remove}>
         <Icon name="trash" size={15} />
@@ -282,6 +333,69 @@
 
   .icons {
     grid-template-columns: repeat(6, 1fr);
+  }
+
+  .kinds {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-2);
+  }
+
+  .kind {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    height: 34px;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-header);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    text-align: left;
+  }
+
+  .kind:hover {
+    border-color: var(--border-hover);
+    color: var(--text);
+  }
+
+  .kind:focus-visible {
+    outline: 2px solid var(--color);
+    outline-offset: 1px;
+  }
+
+  .kind.selected {
+    border-color: var(--color);
+    background: color-mix(in srgb, var(--color) 14%, var(--bg-header));
+    color: var(--text-strong);
+  }
+
+  .kind-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .owner {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 55%;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .note {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    line-height: 1.4;
   }
 
   button {

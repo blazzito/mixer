@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::audio::ComThread;
 use crate::audio::beep;
+use crate::appkind;
 use crate::audio::device_policy::{self, DevicePolicy};
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
 use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream};
@@ -671,6 +672,19 @@ impl<'com, U: UiSink> Engine<'com, U> {
         if engine.config.drop_invalid_mic_hotkey() {
             engine.mark_dirty();
         }
+        if engine.config.seed_auto_kinds() {
+            // Config de antes de la 0.6: los canales de ejemplo reciben sus tipos.
+            engine.mark_dirty();
+        }
+        // Las apps que ya suenan al abrir Mixer, como si fueran nuevas.
+        let running: Vec<String> = engine
+            .sessions
+            .values()
+            .filter_map(|t| t.session.exe.clone())
+            .collect();
+        for exe in running {
+            engine.auto_assign(&exe);
+        }
         if let Err(e) = engine.sync_mic_hotkey() {
             engine.warnings.push(e.to_string());
         }
@@ -787,6 +801,9 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 }
                 if pending_release {
                     self.mark_dirty();
+                }
+                if !recently && !pending_release {
+                    self.auto_assign(exe);
                 }
             }
             self.update_apps();
@@ -984,6 +1001,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     return Err(ConfigError::UnknownApp(exe));
                 }
                 self.config.assign(&exe, channel_id.as_deref())?;
+                self.config.note_manual_assign(&exe, channel_id.is_some());
                 self.released.remove(&exe);
                 match channel_id {
                     Some(_) => self.apply_exe(&exe),
@@ -996,7 +1014,22 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.mark_dirty();
                 return Ok(serde_json::to_value(channel).unwrap_or(Value::Null));
             }
-            Request::UpdateChannel { id, patch } => self.config.update_channel(&id, patch)?,
+            Request::UpdateChannel { id, patch } => {
+                let kinds_changed = patch.auto_kinds.is_some();
+                self.config.update_channel(&id, patch)?;
+                if kinds_changed {
+                    // Las apps que ya suenan sin asignar también van.
+                    let running: Vec<String> = self
+                        .sessions
+                        .values()
+                        .filter_map(|t| t.session.exe.clone())
+                        .collect();
+                    for exe in running {
+                        self.auto_assign(&exe);
+                    }
+                    self.update_apps();
+                }
+            }
             Request::DeleteChannel { id } => {
                 for exe in self.config.delete_channel(&id)? {
                     self.release_exe(&exe);
@@ -1831,6 +1864,29 @@ impl<'com, U: UiSink> Engine<'com, U> {
         };
         for exe in self.config.apps_in(channel_id) {
             self.set_exe_volume(&exe, volume);
+        }
+    }
+
+    /// Si la app no tiene canal y el usuario no la dejó sin asignar a mano,
+    /// la manda al canal que recibe su tipo (juego, chat, navegador, música).
+    fn auto_assign(&mut self, exe: &str) {
+        if self.config.assignments.contains_key(exe) || self.config.manual_unassigned.contains(exe)
+        {
+            return;
+        }
+        let pid = self.sessions_of(exe).next().map(|s| s.pid);
+        // Llena la ruta del exe (la de los juegos dice de qué tienda es).
+        self.app_name(exe, pid);
+        let path = self.app_meta.get(exe).and_then(|m| m.path.as_deref());
+        let Some(kind) = appkind::classify(exe, path) else {
+            return;
+        };
+        let Some(channel) = self.config.auto_channel(kind).map(str::to_owned) else {
+            return;
+        };
+        if self.config.assign(exe, Some(&channel)).is_ok() {
+            self.apply_exe(exe);
+            self.mark_dirty();
         }
     }
 

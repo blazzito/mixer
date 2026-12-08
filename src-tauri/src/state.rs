@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::appkind::AppKind;
 use crate::audio::devices::DeviceInfo;
 use crate::voz::{BandView, MAX_PRESET_NAME, MAX_PRESETS, VozPreset};
 
@@ -28,6 +29,8 @@ const MAX_DEVICE_ID_LEN: usize = 128;
 /// Dispositivos recordados de cada tipo (salidas y micrófonos).
 pub const MAX_KNOWN_DEVICES: usize = 32;
 const MAX_DEVICE_NAME: usize = 256;
+/// Apps que el usuario dejó en "Sin asignar" a propósito (no se asignan solas).
+const MAX_MANUAL_UNASSIGNED: usize = 500;
 
 /// Íconos que puede tener un canal (la interfaz dibuja cada uno).
 pub const ICONS: [&str; 12] = [
@@ -94,6 +97,13 @@ pub struct Config {
     /// Lo mismo con los micrófonos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_inputs: Vec<DeviceInfo>,
+    /// Apps que el usuario devolvió a "Sin asignar": no se asignan solas.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub manual_unassigned: BTreeSet<String>,
+    /// Ya se pusieron los tipos de app por defecto a los canales de ejemplo
+    /// (una config de antes de la 0.6 no los tiene).
+    #[serde(default)]
+    pub auto_kinds_seeded: bool,
 }
 
 /// Qué hace el atajo del micrófono.
@@ -202,6 +212,10 @@ pub struct Channel {
     pub device_id: Option<String>,
     pub volume: f32,
     pub muted: bool,
+    /// Tipos de app que este canal recibe solo cuando suenan por primera
+    /// vez. Cada tipo está como mucho en un canal.
+    #[serde(default)]
+    pub auto_kinds: Vec<AppKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -304,6 +318,7 @@ impl Default for Config {
             device_id: None,
             volume,
             muted: false,
+            auto_kinds: default_kinds(id),
         };
         Self {
             version: CONFIG_VERSION,
@@ -324,7 +339,19 @@ impl Default for Config {
             voz_presets: Vec::new(),
             known_outputs: Vec::new(),
             known_inputs: Vec::new(),
+            manual_unassigned: BTreeSet::new(),
+            auto_kinds_seeded: true,
         }
+    }
+}
+
+/// Tipos que reciben los canales de ejemplo (por su id).
+fn default_kinds(channel_id: &str) -> Vec<AppKind> {
+    match channel_id {
+        "game" => vec![AppKind::Game],
+        "chat" => vec![AppKind::Chat],
+        "media" => vec![AppKind::Browser, AppKind::Media],
+        _ => Vec::new(),
     }
 }
 
@@ -335,6 +362,8 @@ pub struct ChannelPatch {
     pub name: Option<String>,
     pub icon: Option<String>,
     pub color: Option<String>,
+    /// Tipos de app que recibe solo; se quitan de los otros canales.
+    pub auto_kinds: Option<Vec<AppKind>>,
 }
 
 /// Volumen que recibe cada app del canal: el del canal, o 0 si está en
@@ -705,6 +734,7 @@ impl Config {
             device_id: None,
             volume: 1.0,
             muted: false,
+            auto_kinds: Vec::new(),
         };
         self.channels.push(channel.clone());
         Ok(channel)
@@ -722,6 +752,16 @@ impl Config {
         let name = patch.name.as_deref().map(check_name).transpose()?;
         let icon = patch.icon.as_deref().map(check_icon).transpose()?;
         let color = patch.color.as_deref().map(check_color).transpose()?;
+        if let Some(mut kinds) = patch.auto_kinds {
+            self.channel(id)
+                .ok_or_else(|| ConfigError::UnknownChannel(id.to_owned()))?;
+            kinds.sort();
+            kinds.dedup();
+            for other in self.channels.iter_mut().filter(|c| c.id != id) {
+                other.auto_kinds.retain(|k| !kinds.contains(k));
+            }
+            self.channel_mut(id)?.auto_kinds = kinds;
+        }
         let channel = self.channel_mut(id)?;
         if let Some(name) = name {
             channel.name = name;
@@ -832,6 +872,42 @@ impl Config {
         Ok(())
     }
 
+    /// Canal que recibe solo este tipo de app, si hay alguno.
+    pub fn auto_channel(&self, kind: AppKind) -> Option<&str> {
+        self.channels
+            .iter()
+            .find(|c| c.auto_kinds.contains(&kind))
+            .map(|c| c.id.as_str())
+    }
+
+    /// La app se asignó (`true`) o se devolvió a "Sin asignar" a mano: en
+    /// el segundo caso ya no se asigna sola.
+    pub fn note_manual_assign(&mut self, exe: &str, assigned: bool) {
+        if assigned {
+            self.manual_unassigned.remove(exe);
+        } else {
+            self.manual_unassigned.insert(exe.to_owned());
+            while self.manual_unassigned.len() > MAX_MANUAL_UNASSIGNED {
+                self.manual_unassigned.pop_first();
+            }
+        }
+    }
+
+    /// Config de antes de la 0.6: los canales de ejemplo que sigan
+    /// existiendo reciben sus tipos de app. Una sola vez.
+    pub fn seed_auto_kinds(&mut self) -> bool {
+        if self.auto_kinds_seeded {
+            return false;
+        }
+        for channel in &mut self.channels {
+            if channel.auto_kinds.is_empty() {
+                channel.auto_kinds = default_kinds(&channel.id);
+            }
+        }
+        self.auto_kinds_seeded = true;
+        true
+    }
+
     /// Recuerda las salidas conectadas ahora. Devuelve si cambió algo.
     pub fn remember_outputs(&mut self, active: &[DeviceInfo]) -> bool {
         remember(&mut self.known_outputs, active)
@@ -885,6 +961,20 @@ impl Config {
                 || crate::voz::clean_bands(&p.bands).as_ref() != Some(&p.bands)
             {
                 return Err(invalid("preajuste de voz no válido"));
+            }
+        }
+        let mut kinds_seen = BTreeSet::new();
+        for kind in self.channels.iter().flat_map(|c| &c.auto_kinds) {
+            if !kinds_seen.insert(*kind) {
+                return Err(invalid("tipo de app en dos canales"));
+            }
+        }
+        if self.manual_unassigned.len() > MAX_MANUAL_UNASSIGNED {
+            return Err(invalid("demasiadas apps sin asignar recordadas"));
+        }
+        for exe in &self.manual_unassigned {
+            if normalize_exe(exe)? != *exe {
+                return Err(invalid("app sin asignar con exe no normalizado"));
             }
         }
         for known in [&self.known_outputs, &self.known_inputs] {
@@ -1090,6 +1180,50 @@ fn read_valid(path: &Path) -> Result<Config, ReadError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tipos_de_app_por_canal() {
+        let mut c = Config::default();
+        assert_eq!(c.auto_channel(AppKind::Game), Some("game"));
+        assert_eq!(c.auto_channel(AppKind::Browser), Some("media"));
+        // Pasar los navegadores a Chat los quita de Medios.
+        let patch = ChannelPatch {
+            auto_kinds: Some(vec![AppKind::Chat, AppKind::Browser, AppKind::Chat]),
+            ..ChannelPatch::default()
+        };
+        c.update_channel("chat", patch).unwrap();
+        assert_eq!(c.auto_channel(AppKind::Browser), Some("chat"));
+        assert_eq!(c.channel("chat").unwrap().auto_kinds, [AppKind::Chat, AppKind::Browser]);
+        assert_eq!(c.channel("media").unwrap().auto_kinds, [AppKind::Media]);
+        assert!(c.validate().is_ok());
+        // Un tipo en dos canales es un archivo no válido.
+        c.channels[0].auto_kinds.push(AppKind::Media);
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn config_vieja_recibe_tipos_una_vez() {
+        let mut c = Config::default();
+        for ch in &mut c.channels {
+            ch.auto_kinds.clear();
+        }
+        c.auto_kinds_seeded = false;
+        assert!(c.seed_auto_kinds());
+        assert_eq!(c.auto_channel(AppKind::Chat), Some("chat"));
+        c.channels[1].auto_kinds.clear();
+        assert!(!c.seed_auto_kinds(), "solo una vez");
+        assert_eq!(c.auto_channel(AppKind::Chat), None);
+    }
+
+    #[test]
+    fn recuerda_apps_dejadas_sin_asignar() {
+        let mut c = Config::default();
+        c.note_manual_assign("chrome.exe", false);
+        assert!(c.manual_unassigned.contains("chrome.exe"));
+        c.note_manual_assign("chrome.exe", true);
+        assert!(!c.manual_unassigned.contains("chrome.exe"));
+    }
+
 
     fn device(id: &str, name: &str) -> DeviceInfo {
         DeviceInfo {
@@ -1418,6 +1552,7 @@ mod tests {
             name: Some("Nuevo".into()),
             color: Some("rojo".into()),
             icon: None,
+            auto_kinds: None,
         };
         assert_eq!(
             c.update_channel("chat", patch),

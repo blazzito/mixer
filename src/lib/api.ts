@@ -20,7 +20,12 @@ export interface Channel {
   muted: boolean;
   /** false si tiene un dispositivo guardado que no está conectado. */
   connected: boolean;
+  /** Tipos de app que recibe solo al sonar por primera vez. */
+  autoKinds: AppKind[];
 }
+
+/** Tipos de app que Mixer reconoce para mandarlas a su canal. */
+export type AppKind = "game" | "chat" | "browser" | "media";
 
 export type DeviceKind =
   | "headphones"
@@ -276,6 +281,8 @@ export const api = {
     invoke("assign_app", { exe, channelId }),
   createChannel: (name: string, icon: string, color: string) =>
     invoke<Omit<Channel, "connected">>("create_channel", { name, icon, color }),
+  setChannelKinds: (id: string, autoKinds: AppKind[]) =>
+    invoke("update_channel", { id, patch: { autoKinds } }),
   updateChannel: (id: string, patch: ChannelPatch) =>
     invoke("update_channel", { id, patch }),
   deleteChannel: (id: string) => invoke("delete_channel", { id }),
