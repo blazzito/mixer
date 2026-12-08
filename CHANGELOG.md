@@ -3,6 +3,12 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.7.1
+
+- El ecualizador de Mejorar sonido nombra las bandas con palabras de
+  música: subgraves, graves, cuerpo, medios, definición, presencia,
+  brillo y aire, según su frecuencia.
+
 ## 0.7.0
 
 - Mejorar sonido: un efecto de Mixer sobre una salida (auriculares,
