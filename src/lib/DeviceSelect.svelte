@@ -6,7 +6,9 @@
   // una la hace la predeterminada de Windows (no hay opción "Predeterminado").
   // Cada dispositivo tiene una X que lo deshabilita en Windows (como el panel
   // de Sonido); los deshabilitados van en un grupo plegado al final, con un
-  // check para habilitarlos de nuevo.
+  // check para habilitarlos de nuevo. Los que Mixer recuerda y están
+  // desconectados siguen en la lista, en amarillo y con advertencia; su X
+  // los olvida. Un canal puede elegir uno desconectado (sonará al volver).
   import { tick } from "svelte";
   import type { Channel, Device } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
@@ -32,6 +34,7 @@
   const disabledDevices = $derived(
     mic ? mic.disabledDevices : (mixer.data?.disabledDevices ?? []),
   );
+  const missingDevices = $derived(mic ? mic.missingDevices : (mixer.data?.missingDevices ?? []));
   // Habilitar y deshabilitar usan la misma interfaz de Windows que el micrófono.
   const canToggle = $derived(mixer.data?.mic.policyAvailable ?? false);
   const current = $derived(
@@ -41,6 +44,7 @@
   );
   const disconnected = $derived(channel !== null && mixer.isDisconnected(channel));
   const deviceOff = $derived(channel !== null && mixer.isDeviceDisabled(channel));
+  const missingCurrent = $derived(channel ? mixer.missingDeviceOf(channel) : undefined);
   const disabled = $derived(
     channel ? !mixer.data?.policyAvailable : !mic?.policyAvailable || devices.length === 0,
   );
@@ -52,7 +56,9 @@
     deviceOff
       ? "Deshabilitado"
       : disconnected
-      ? "Desconectado"
+      ? missingCurrent
+        ? shortDeviceName(missingCurrent.name)
+        : "Desconectado"
       : current
         ? shortDeviceName(current.name)
         : channel
@@ -69,7 +75,7 @@
         : deviceOff
           ? "El dispositivo de este canal está deshabilitado en Windows: sus apps usan el predeterminado. Puedes habilitarlo desde esta lista"
           : disconnected
-          ? "El dispositivo de este canal no está conectado: sus apps usan el predeterminado hasta que vuelva"
+          ? `${missingCurrent?.name ?? "El dispositivo de este canal"} no está conectado: sus apps usan el predeterminado hasta que vuelva`
           : current
             ? current.name
             : `Predeterminado de Windows: ${defaultDevice?.name ?? "ninguno"}`
@@ -230,6 +236,43 @@
       {/if}
     </div>
   {/each}
+  {#each missingDevices as device (device.id)}
+    <div class="row missing">
+      {#if channel}
+        <button
+          type="button"
+          class="item"
+          role="menuitemradio"
+          aria-checked={channel.deviceId?.toLowerCase() === device.id.toLowerCase()}
+          title={`${device.name} (desconectado: sus apps usarán el predeterminado hasta que vuelva)`}
+          onclick={() => choose(device.id)}
+        >
+          <Icon name="warning" size={15} />
+          <span class="name">{shortDeviceName(device.name)}</span>
+          {#if channel.deviceId?.toLowerCase() === device.id.toLowerCase()}
+            <span class="check"><Icon name="check" size={14} /></span>
+          {/if}
+        </button>
+      {:else}
+        <div class="item static" title={`${device.name} (desconectado)`}>
+          <Icon name="warning" size={15} />
+          <span class="name">{shortDeviceName(device.name)}</span>
+        </div>
+      {/if}
+      <button
+        type="button"
+        class="row-action"
+        title="Olvidar este dispositivo"
+        aria-label={`Olvidar ${device.name}`}
+        onclick={() => {
+          mixer.forgetDevice(device.id, channel === null);
+          void tick().then(place);
+        }}
+      >
+        <Icon name="close" size={13} />
+      </button>
+    </div>
+  {/each}
   {#if disabledDevices.length > 0}
     <div class="separator"></div>
     <button
@@ -367,6 +410,22 @@
 
   .row:has(.row-action) .item {
     padding-right: 32px;
+  }
+
+  .row.missing .item {
+    color: var(--warning-text);
+  }
+
+  .row.missing .item > :global(svg:first-child) {
+    color: var(--warning);
+  }
+
+  .item.static {
+    cursor: default;
+  }
+
+  .item.static:hover {
+    background: transparent;
   }
 
   .row.off {

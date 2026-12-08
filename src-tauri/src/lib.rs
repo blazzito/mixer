@@ -114,6 +114,7 @@ pub fn run() -> Result<(), String> {
             commands::window_ready,
             commands::set_mic_device,
             commands::set_device_enabled,
+            commands::forget_device,
             commands::set_mic_volume,
             commands::set_mic_mute,
             commands::set_mic_listen,

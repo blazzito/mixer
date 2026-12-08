@@ -165,6 +165,8 @@ export interface MicState {
   devices: Device[];
   /** Micrófonos deshabilitados en Windows. */
   disabledDevices: Device[];
+  /** Micrófonos que Mixer recuerda y no están conectados. */
+  missingDevices: Device[];
   defaultDeviceId: string | null;
   /** null si no hay micrófono o Windows no deja leer su volumen. */
   volume: number | null;
@@ -187,6 +189,8 @@ export interface MixerState {
   devices: Device[];
   /** Salidas deshabilitadas en Windows. */
   disabledDevices: Device[];
+  /** Salidas que Mixer recuerda y no están conectadas. */
+  missingDevices: Device[];
   defaultDeviceId: string | null;
   apps: AppInfo[];
   settings: Settings;
@@ -205,6 +209,7 @@ export interface MixerState {
 export interface DevicesPayload {
   devices: Device[];
   disabledDevices: Device[];
+  missingDevices: Device[];
   defaultDeviceId: string | null;
 }
 
@@ -299,6 +304,8 @@ export const api = {
   // Micrófono (siempre el predeterminado de Windows).
   /** Lo hace el predeterminado de Windows; devuelve el estado nuevo. */
   setMicDevice: (deviceId: string) => invoke<MicState>("set_mic_device", { deviceId }),
+  /** Olvida un dispositivo desconectado que Mixer recordaba. */
+  forgetDevice: (deviceId: string) => invoke("forget_device", { deviceId }),
   /** Habilita o deshabilita en Windows una salida o un micrófono. */
   setDeviceEnabled: (deviceId: string, enabled: boolean) =>
     invoke("set_device_enabled", { deviceId, enabled }),

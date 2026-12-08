@@ -104,10 +104,11 @@ class Mixer {
           if (this.data) this.data.apps = this.#withPendingAssigns(apps);
           this.#noteHeard(apps);
         }),
-        events.onDevices(({ devices, disabledDevices, defaultDeviceId }) => {
+        events.onDevices(({ devices, disabledDevices, missingDevices, defaultDeviceId }) => {
           if (!this.data) return;
           this.data.devices = devices;
           this.data.disabledDevices = disabledDevices;
+          this.data.missingDevices = missingDevices;
           this.data.defaultDeviceId = defaultDeviceId;
         }),
         events.onLevels((payload) => {
@@ -207,6 +208,22 @@ class Mixer {
 
   isDisconnected(channel: Channel): boolean {
     return channel.deviceId !== null && this.deviceOf(channel) === undefined;
+  }
+
+  /** La salida recordada del canal, si está desconectada. */
+  missingDeviceOf(channel: Channel): Device | undefined {
+    const id = channel.deviceId?.toLowerCase();
+    return id === undefined
+      ? undefined
+      : this.data?.missingDevices.find((d) => d.id.toLowerCase() === id);
+  }
+
+  /** Olvida un dispositivo desconectado (salida o micrófono). */
+  forgetDevice(deviceId: string, mic: boolean): void {
+    const holder = mic ? this.data?.mic : this.data;
+    if (!holder) return;
+    holder.missingDevices = holder.missingDevices.filter((d) => d.id !== deviceId);
+    this.#send(`forget:${deviceId}`, () => api.forgetDevice(deviceId));
   }
 
   /** La salida del canal está deshabilitada en Windows (no desconectada). */

@@ -19,6 +19,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Mejorar voz**: un efecto propio de Mixer sobre tu micrófono, para todas las apps. Quita ruido de fondo, filtra graves, cierra el micro cuando no hablas (puerta), ecualiza (editor grande con preajustes y tu voz en vivo), suaviza las eses, nivela la voz y la limita para que no sature. Ajustes por micrófono, preajustes propios y medidores de cada mejora. Ver [Mejorar voz](#mejorar-voz).
 - **Mezclador rápido**: un clic en el icono de la bandeja abre una ventanita junto a ella con el Maestro y los canales (volumen y silencio). Doble clic abre Mixer completo.
 - **Deshabilitar dispositivos** desde las listas de salidas y de micrófonos: la X lo deshabilita en Windows (como el panel de Sonido) y pasa al grupo "Deshabilitados", donde el ✓ lo vuelve a habilitar.
+- **Dispositivos desconectados a la vista**: Mixer recuerda las salidas y micrófonos que ha visto. Si uno se desconecta, sigue en la lista en amarillo con una advertencia (un canal puede elegirlo y sonará al volver); su X lo olvida.
 - **Arrastrar apps** que están sonando de un canal a otro (o de vuelta a "Sin asignar"). Mixer recuerda el canal de cada app por su ejecutable.
 - **Medidores de nivel** por canal, del Maestro y del micrófono (solo mientras la ventana está visible).
 - **Icono en la bandeja** con: Abrir Mixer, Mezclador rápido, Silenciar Maestro, Iniciar con Windows, Iniciar minimizado, Configuración..., Buscar actualizaciones..., Restablecer audio de Windows... y Salir.

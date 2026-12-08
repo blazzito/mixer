@@ -195,6 +195,10 @@ pub enum Request {
     SetMicMute {
         muted: bool,
     },
+    /// Olvida un dispositivo desconectado (deja de mostrarse).
+    ForgetDevice {
+        device_id: String,
+    },
     /// Habilita o deshabilita en Windows una salida o un micrófono.
     SetDeviceEnabled {
         device_id: String,
@@ -393,6 +397,8 @@ struct StateView<'a> {
     devices: &'a [DeviceInfo],
     /// Salidas deshabilitadas en Windows (se pueden volver a habilitar).
     disabled_devices: &'a [DeviceInfo],
+    /// Salidas recordadas que no están conectadas.
+    missing_devices: Vec<&'a DeviceInfo>,
     default_device_id: Option<&'a str>,
     apps: &'a [AppView],
     settings: &'a Settings,
@@ -439,6 +445,8 @@ struct MicView<'a> {
     devices: &'a [DeviceInfo],
     /// Micrófonos deshabilitados en Windows.
     disabled_devices: &'a [DeviceInfo],
+    /// Micrófonos recordados que no están conectados.
+    missing_devices: Vec<&'a DeviceInfo>,
     /// Micrófono predeterminado de Windows (el que maneja la columna).
     default_device_id: Option<&'a str>,
     /// `None` si no hay micrófono o Windows no deja leer su volumen.
@@ -477,6 +485,7 @@ struct NotesView {
 struct DevicesView<'a> {
     devices: &'a [DeviceInfo],
     disabled_devices: &'a [DeviceInfo],
+    missing_devices: Vec<&'a DeviceInfo>,
     default_device_id: Option<&'a str>,
 }
 
@@ -1069,6 +1078,25 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.with_mic_volume(|v| v.set_muted(muted))?;
                 return Ok(Value::Null);
             }
+            Request::ForgetDevice { device_id } => {
+                // Uno conectado o deshabilitado no está "desconectado": no se olvida.
+                let present = |list: &[DeviceInfo]| {
+                    list.iter().any(|d| d.id.eq_ignore_ascii_case(&device_id))
+                };
+                if !state::is_plausible_device_id(&device_id)
+                    || present(&self.outputs)
+                    || present(&self.inputs)
+                    || present(&self.disabled_outputs)
+                    || present(&self.disabled_inputs)
+                    || !self.config.forget_device(&device_id)
+                {
+                    return Err(ConfigError::UnknownDevice(device_id));
+                }
+                self.mark_dirty();
+                self.emit_devices();
+                self.emit_mic();
+                return Ok(Value::Null);
+            }
             Request::SetDeviceEnabled { device_id, enabled } => {
                 // Solo dispositivos que Mixer muestra: deshabilitar uno activo
                 // o habilitar uno deshabilitado.
@@ -1413,7 +1441,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     fn refresh_devices(&mut self) {
         match self.devices.outputs() {
-            Ok(outputs) => self.outputs = outputs,
+            Ok(outputs) => {
+                self.outputs = outputs;
+                if self.config.remember_outputs(&self.outputs) {
+                    self.mark_dirty();
+                }
+            }
             Err(e) => logs::warn(&format!("No se pudo listar las salidas: {e}")),
         }
         match self.devices.disabled_outputs() {
@@ -1449,15 +1482,28 @@ impl<'com, U: UiSink> Engine<'com, U> {
             Err(e) => logs::warn(&format!("No se pudo abrir las sesiones: {e}")),
         }
 
+        self.emit_devices();
+    }
+
+    fn emit_devices(&self) {
         let view = DevicesView {
             devices: &self.outputs,
             disabled_devices: &self.disabled_outputs,
+            missing_devices: self.missing_outputs(),
             default_device_id: self.default_output.as_deref(),
         };
         self.ui.emit(
             events::DEVICES_CHANGED,
             serde_json::to_value(view).unwrap_or(Value::Null),
         );
+    }
+
+    fn missing_outputs(&self) -> Vec<&DeviceInfo> {
+        missing(&self.config.known_outputs, &self.outputs, &self.disabled_outputs)
+    }
+
+    fn missing_inputs(&self) -> Vec<&DeviceInfo> {
+        missing(&self.config.known_inputs, &self.inputs, &self.disabled_inputs)
     }
 
     /// Abre el volumen de Windows de la salida `id`, con aviso de cambios externos.
@@ -1478,7 +1524,12 @@ impl<'com, U: UiSink> Engine<'com, U> {
     /// cambia si ya no es el predeterminado o se desconectó.
     fn refresh_inputs(&mut self) {
         match self.devices.inputs() {
-            Ok(inputs) => self.inputs = inputs,
+            Ok(inputs) => {
+                self.inputs = inputs;
+                if self.config.remember_inputs(&self.inputs) {
+                    self.mark_dirty();
+                }
+            }
             Err(e) => logs::warn(&format!("No se pudo listar los micrófonos: {e}")),
         }
         match self.devices.disabled_inputs() {
@@ -1644,6 +1695,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
         MicView {
             devices: &self.inputs,
             disabled_devices: &self.disabled_inputs,
+            missing_devices: self.missing_inputs(),
             default_device_id: self.mic.as_ref().map(|m| m.endpoint.id.as_str()),
             volume: volume.and_then(|v| v.level().ok()),
             muted: volume.is_some_and(|v| v.muted().unwrap_or(false)),
@@ -2033,6 +2085,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
             channels,
             devices: &self.outputs,
             disabled_devices: &self.disabled_outputs,
+            missing_devices: self.missing_outputs(),
             default_device_id: self.default_output.as_deref(),
             apps: &self.apps,
             settings: &self.config.settings,
@@ -2068,6 +2121,20 @@ fn fallback_name(exe: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => exe.to_string(),
     }
+}
+
+
+/// Los recordados que ni están conectados ni deshabilitados.
+fn missing<'a>(
+    known: &'a [DeviceInfo],
+    active: &[DeviceInfo],
+    disabled: &[DeviceInfo],
+) -> Vec<&'a DeviceInfo> {
+    let has = |list: &[DeviceInfo], id: &str| list.iter().any(|d| d.id.eq_ignore_ascii_case(id));
+    known
+        .iter()
+        .filter(|k| !has(active, &k.id) && !has(disabled, &k.id))
+        .collect()
 }
 
 #[cfg(test)]

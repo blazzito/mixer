@@ -31,6 +31,7 @@ fn main() {
         "window_ready",
         "set_mic_device",
         "set_device_enabled",
+        "forget_device",
         "set_mic_volume",
         "set_mic_mute",
         "set_mic_listen",

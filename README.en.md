@@ -21,6 +21,7 @@ The interface is in Spanish.
 - **Mejorar voz** (improve voice): Mixer's own effect on your microphone, for every app. It removes background noise, filters low rumble, closes the mic when you are not talking (gate), equalizes (a large editor with presets and your live voice), softens harsh "s" sounds, levels your voice and limits it so it never clips. Per-microphone settings, your own presets and meters for each stage. See [Mejorar voz](#mejorar-voz).
 - **Quick mixer**: one click on the tray icon opens a small window next to it with the Master and the channels (volume and mute). Double click opens the full Mixer.
 - **Disable devices** from the output and microphone lists: the X disables it in Windows (like the Sound control panel) and moves it to the "Deshabilitados" (disabled) group, where the ✓ enables it again.
+- **Disconnected devices stay visible**: Mixer remembers the outputs and microphones it has seen. When one is unplugged it stays in the list in yellow with a warning (a channel can pick it and will play on it when it returns); its X forgets it.
 - **Drag apps** that are playing audio from one channel to another (or back to "Sin asignar", unassigned). Mixer remembers each app's channel by its executable.
 - **Level meters** per channel, for the Master and for the microphone (only while the window is visible).
 - **Tray icon** with: Open Mixer, Quick mixer, Mute Master, Start with Windows, Start minimized, Settings..., Check for updates..., Reset Windows audio... and Quit.

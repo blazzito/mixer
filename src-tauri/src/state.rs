@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::devices::DeviceInfo;
 use crate::voz::{BandView, MAX_PRESET_NAME, MAX_PRESETS, VozPreset};
 
 pub const CONFIG_VERSION: u32 = 1;
@@ -24,6 +25,9 @@ pub const MAX_CHANNEL_NAME: usize = 32;
 const MAX_EXE_NAME: usize = 260;
 const MAX_ID_LEN: usize = 32;
 const MAX_DEVICE_ID_LEN: usize = 128;
+/// Dispositivos recordados de cada tipo (salidas y micrófonos).
+pub const MAX_KNOWN_DEVICES: usize = 32;
+const MAX_DEVICE_NAME: usize = 256;
 
 /// Íconos que puede tener un canal (la interfaz dibuja cada uno).
 pub const ICONS: [&str; 12] = [
@@ -83,6 +87,13 @@ pub struct Config {
     /// Preajustes propios del ecualizador de "Mejorar voz".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voz_presets: Vec<VozPreset>,
+    /// Salidas que Mixer ya vio: si se desconectan se siguen mostrando
+    /// (en amarillo) hasta que vuelvan o se olviden.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_outputs: Vec<DeviceInfo>,
+    /// Lo mismo con los micrófonos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_inputs: Vec<DeviceInfo>,
 }
 
 /// Qué hace el atajo del micrófono.
@@ -311,6 +322,8 @@ impl Default for Config {
             settings: Settings::default(),
             window: None,
             voz_presets: Vec::new(),
+            known_outputs: Vec::new(),
+            known_inputs: Vec::new(),
         }
     }
 }
@@ -476,6 +489,55 @@ fn check_channel_id(id: &str) -> bool {
 }
 
 /// Formato de id de endpoint de Windows: `{0.0.0.00000000}.{guid}`.
+/// Nombre de dispositivo que se puede guardar: no vacío, acotado y sin
+/// caracteres de control.
+fn is_valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_DEVICE_NAME
+        && !name.chars().any(char::is_control)
+}
+
+/// Pone al día la lista recordada con los dispositivos activos (nombre y
+/// tipo actuales). Si pasa del máximo, se olvidan primero los desconectados
+/// más antiguos. Devuelve si cambió algo.
+fn remember(known: &mut Vec<DeviceInfo>, active: &[DeviceInfo]) -> bool {
+    let mut changed = false;
+    for device in active {
+        if !is_plausible_device_id(&device.id) || !is_valid_device_name(&device.name) {
+            continue;
+        }
+        match known
+            .iter_mut()
+            .find(|k| k.id.eq_ignore_ascii_case(&device.id))
+        {
+            Some(k) if k == device => {}
+            Some(k) => {
+                *k = device.clone();
+                changed = true;
+            }
+            None => {
+                known.push(device.clone());
+                changed = true;
+            }
+        }
+    }
+    while known.len() > MAX_KNOWN_DEVICES {
+        let gone = known
+            .iter()
+            .position(|k| !active.iter().any(|d| d.id.eq_ignore_ascii_case(&k.id)));
+        match gone {
+            Some(i) => known.remove(i),
+            None => break,
+        };
+        changed = true;
+    }
+    if known.len() > MAX_KNOWN_DEVICES {
+        known.truncate(MAX_KNOWN_DEVICES);
+        changed = true;
+    }
+    changed
+}
+
 pub fn is_plausible_device_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_DEVICE_ID_LEN
@@ -770,6 +832,24 @@ impl Config {
         Ok(())
     }
 
+    /// Recuerda las salidas conectadas ahora. Devuelve si cambió algo.
+    pub fn remember_outputs(&mut self, active: &[DeviceInfo]) -> bool {
+        remember(&mut self.known_outputs, active)
+    }
+
+    /// Recuerda los micrófonos conectados ahora. Devuelve si cambió algo.
+    pub fn remember_inputs(&mut self, active: &[DeviceInfo]) -> bool {
+        remember(&mut self.known_inputs, active)
+    }
+
+    /// Olvida un dispositivo recordado. Devuelve si estaba.
+    pub fn forget_device(&mut self, id: &str) -> bool {
+        let before = self.known_outputs.len() + self.known_inputs.len();
+        self.known_outputs.retain(|d| !d.id.eq_ignore_ascii_case(id));
+        self.known_inputs.retain(|d| !d.id.eq_ignore_ascii_case(id));
+        self.known_outputs.len() + self.known_inputs.len() != before
+    }
+
     /// Comprueba un archivo leído de disco. Si algo no cuadra, se descarta
     /// entero (se usa la copia de seguridad o los valores por defecto).
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -805,6 +885,19 @@ impl Config {
                 || crate::voz::clean_bands(&p.bands).as_ref() != Some(&p.bands)
             {
                 return Err(invalid("preajuste de voz no válido"));
+            }
+        }
+        for known in [&self.known_outputs, &self.known_inputs] {
+            if known.len() > MAX_KNOWN_DEVICES {
+                return Err(invalid("demasiados dispositivos recordados"));
+            }
+            for (i, d) in known.iter().enumerate() {
+                if !is_plausible_device_id(&d.id) || !is_valid_device_name(&d.name) {
+                    return Err(invalid("dispositivo recordado no válido"));
+                }
+                if known[..i].iter().any(|o| o.id.eq_ignore_ascii_case(&d.id)) {
+                    return Err(invalid("dispositivo recordado repetido"));
+                }
             }
         }
         for exe in &self.pending_release {
@@ -997,6 +1090,50 @@ fn read_valid(path: &Path) -> Result<Config, ReadError> {
 
 #[cfg(test)]
 mod tests {
+
+    fn device(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: crate::audio::devices::DeviceKind::Headphones,
+        }
+    }
+
+    #[test]
+    fn recuerda_y_olvida_dispositivos() {
+        let mut c = Config::default();
+        let a = device("{0.0.0.00000000}.{a}", "Auriculares");
+        let b = device("{0.0.0.00000000}.{b}", "Altavoces");
+        assert!(c.remember_outputs(&[a.clone(), b.clone()]));
+        assert!(!c.remember_outputs(std::slice::from_ref(&a)), "desconectar no olvida");
+        assert_eq!(c.known_outputs.len(), 2);
+        // Cambio de nombre: se pone al día, sin repetir.
+        let renamed = device("{0.0.0.00000000}.{A}", "Auriculares nuevos");
+        assert!(c.remember_outputs(&[renamed]));
+        assert_eq!(c.known_outputs.len(), 2);
+        assert_eq!(c.known_outputs[0].name, "Auriculares nuevos");
+        // Nombres no válidos no se guardan.
+        assert!(!c.remember_outputs(&[device("{0.0.0.00000000}.{c}", "mal\nnombre")]));
+        assert!(c.validate().is_ok());
+        assert!(c.forget_device("{0.0.0.00000000}.{B}"));
+        assert!(!c.forget_device("{0.0.0.00000000}.{b}"));
+        assert_eq!(c.known_outputs.len(), 1);
+    }
+
+    #[test]
+    fn dispositivos_recordados_tienen_tope() {
+        let mut c = Config::default();
+        for i in 0..MAX_KNOWN_DEVICES {
+            c.remember_inputs(&[device(&format!("{{0.0.1.00000000}}.{{{i}}}"), "Micro")]);
+        }
+        let nuevo = device("{0.0.1.00000000}.{fff}", "Micro nuevo");
+        assert!(c.remember_inputs(std::slice::from_ref(&nuevo)));
+        assert_eq!(c.known_inputs.len(), MAX_KNOWN_DEVICES);
+        assert!(c.known_inputs.contains(&nuevo));
+        assert!(!c.known_inputs.iter().any(|d| d.id.ends_with("{0}")), "se va el más viejo");
+        assert!(c.validate().is_ok());
+    }
+
     use super::*;
 
     // --- volumen efectivo ---

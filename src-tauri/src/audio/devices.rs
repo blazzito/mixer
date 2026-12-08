@@ -22,8 +22,9 @@ use super::notify::{DeviceCallback, EventSink};
 use super::sessions::DeviceSessions;
 use super::{AudioError, AudioResult};
 
-/// Un dispositivo de audio activo (salida o entrada).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+/// Un dispositivo de audio (salida o entrada). También se guarda en la
+/// config para seguir mostrándolo cuando se desconecta.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceInfo {
     /// Id del endpoint, p. ej. `{0.0.0.00000000}.{guid}`.
     pub id: String,
@@ -34,7 +35,7 @@ pub struct DeviceInfo {
 }
 
 /// Tipo de dispositivo según el "form factor" que Windows guarda del endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeviceKind {
     Headphones,
