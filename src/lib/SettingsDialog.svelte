@@ -20,6 +20,7 @@
     type Theme,
   } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
+  import EffectsNotice from "./EffectsNotice.svelte";
   import { blocksTyping, comboLabel, isAllowedKey, modes, osdPositions } from "./hotkeys";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
@@ -432,6 +433,22 @@
           />
         </label>
       </section>
+
+      <section aria-labelledby="settings-taskbar">
+        <h3 id="settings-taskbar">{tr("Barra de tareas", "Taskbar")}</h3>
+        <label class="row">
+          <span class="text">
+            <span class="label">{tr("Icono siempre visible", "Always show the icon")}</span>
+            <span class="hint">{tr("Mixer se queda junto al reloj, en vez de dentro de la flecha.", "Mixer stays next to the clock instead of inside the arrow.")}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.trayVisible ?? true}
+            onchange={(e) => mixer.updateSettings({ trayVisible: e.currentTarget.checked })}
+          />
+        </label>
+      </section>
       {:else if page === "mic"}
       <section aria-labelledby="settings-mic">
         <h3 id="settings-mic">{tr("Atajo del micrófono", "Microphone shortcut")}</h3>
@@ -570,8 +587,21 @@
             onchange={(e) => setOsd({ volume: e.currentTarget.checked })}
           />
         </label>
+        <label class="row">
+          <span class="text">
+            <span class="label">{tr("Dispositivos", "Devices")}</span>
+            <span class="hint">{tr("Al conectar o desconectar uno: dice por dónde sigue el sonido.", "When one is connected or disconnected: it says where the sound goes.")}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.osd.devices}
+            onchange={(e) => setOsd({ devices: e.currentTarget.checked })}
+          />
+        </label>
       </section>
       {:else if page === "devices"}
+      <EffectsNotice />
       <section aria-labelledby="settings-inputs">
         <h3 id="settings-inputs">{tr("Micrófonos", "Microphones")}</h3>
         <p class="note info">

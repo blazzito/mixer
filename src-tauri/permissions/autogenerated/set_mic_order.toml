@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-mic-order"
+description = "Enables the set_mic_order command without any pre-configured scope."
+commands.allow = ["set_mic_order"]
+
+[[permission]]
+identifier = "deny-set-mic-order"
+description = "Denies the set_mic_order command without any pre-configured scope."
+commands.deny = ["set_mic_order"]

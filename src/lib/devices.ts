@@ -15,6 +15,10 @@ export function deviceIcon(device: Device | undefined): IconName {
   return device ? KIND_ICONS[device.kind] : "speaker";
 }
 
+export function deviceKindIcon(kind: DeviceKind): IconName {
+  return KIND_ICONS[kind];
+}
+
 /** Paréntesis final que solo nombra el driver o el chip, no el aparato. */
 const DRIVER = /high definition audio|realtek|nvidia|amd|intel|audio device|usb audio|virtual|for audiorelay|sst|smart sound/i;
 

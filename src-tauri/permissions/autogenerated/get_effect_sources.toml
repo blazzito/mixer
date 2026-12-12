@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-effect-sources"
+description = "Enables the get_effect_sources command without any pre-configured scope."
+commands.allow = ["get_effect_sources"]
+
+[[permission]]
+identifier = "deny-get-effect-sources"
+description = "Denies the get_effect_sources command without any pre-configured scope."
+commands.deny = ["get_effect_sources"]

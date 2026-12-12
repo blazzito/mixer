@@ -89,7 +89,8 @@ export const ICONS = {
   check: ["M5 12.5l4.5 4.5L19 7"],
   windows: ["M4 5.5 11 4.5v7H4zM13 4.2 20 3v8.5h-7zM4 12.5h7v7l-7-1zM13 12.5h7V21l-7-1.2z"],
   trash: ["M4 7h16", "M10 11v6M14 11v6", "M6 7l1 13h10l1-13", "M9 7V4h6v3"],
-  grip: ["M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"],
+  /** Barritas para arrastrar. */
+  grip: ["M4 7h16M4 12h16M4 17h16"],
   /** Perilla: el dial de volumen. */
   dial: [
     "M18 13a6 6 0 1 1-12 0 6 6 0 0 1 12 0z",

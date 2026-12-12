@@ -13,6 +13,8 @@ pub mod audio;
 pub mod autostart;
 pub mod changelog;
 pub mod commands;
+pub mod device_notice;
+pub mod effects;
 pub mod encode;
 pub mod engine;
 pub mod i18n;
@@ -22,6 +24,7 @@ pub mod osd;
 pub mod sound;
 pub mod state;
 pub mod tray;
+pub mod tray_pin;
 pub mod updater;
 pub mod voz;
 
@@ -68,6 +71,10 @@ impl UiSink for TauriUi {
 
     fn volume_osd(&self, view: engine::VolumeOsd, position: state::OsdPosition) {
         osd::show_volume(&self.0, view, position);
+    }
+
+    fn device_osd(&self, view: device_notice::DeviceOsd, position: state::OsdPosition) {
+        osd::show_device(&self.0, view, position);
     }
 }
 
@@ -122,7 +129,8 @@ pub fn run() -> Result<(), String> {
             commands::window_start_drag,
             commands::window_is_maximized,
             commands::window_ready,
-            commands::set_mic_device,
+            commands::set_mic_order,
+            commands::set_channel_order,
             commands::set_device_enabled,
             commands::forget_device,
             commands::set_mic_volume,
@@ -149,6 +157,10 @@ pub fn run() -> Result<(), String> {
             commands::stop_sound_meters,
             commands::set_sound_settings,
             commands::install_sound,
+            commands::get_effects_health,
+            commands::fix_effects,
+            commands::dismiss_effects,
+            commands::get_effect_sources,
             commands::remove_sound,
             commands::save_sound_preset,
             commands::delete_sound_preset,
@@ -198,6 +210,7 @@ pub fn run() -> Result<(), String> {
             app.state::<EngineHandle>().post(Request::EmitMaster);
             app.state::<EngineHandle>().post(Request::EmitMic);
             tray::apply_theme(handle, settings.theme);
+            tray_pin::start(handle);
 
             let window_state = app
                 .state::<EngineHandle>()
@@ -262,6 +275,9 @@ pub fn run() -> Result<(), String> {
             {
                 // El micrófono del medidor solo se abre con Mixer enfocado.
                 engine.post(Request::SetWindowFocused { focused: *focused });
+                if *focused {
+                    tray_pin::refresh(window.app_handle());
+                }
             }
             if matches!(
                 event,

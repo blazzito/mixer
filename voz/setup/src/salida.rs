@@ -111,8 +111,47 @@ fn create_output_key(guid: &str) -> Res<()> {
     failed.map_or(Ok(()), Err)
 }
 
+/// Pone esos ajustes en la salida (crea su clave si falta).
+pub fn write_settings(guid: &str, settings: &SoundSettings) -> Res<()> {
+    create_output_key(guid)?;
+    let path = ids::output_key(guid).ok_or("salida inválida")?;
+    let key = LOCAL_MACHINE
+        .create(path)
+        .map_err(|e| format!("no se pudieron copiar los ajustes: {e}"))?;
+    let mut failed = None;
+    settings.write(|name, value| {
+        if let Err(e) = key.set_u32(name, value) {
+            failed = Some(format!("no se pudieron copiar los ajustes: {e}"));
+        }
+    });
+    failed.map_or(Ok(()), Err)
+}
+
+/// ¿Está conectada la salida? (DEVICE_STATE_ACTIVE)
+pub fn is_active(guid: &str) -> bool {
+    LOCAL_MACHINE
+        .open(endpoint_path(guid))
+        .is_ok_and(|k| k.get_u32("DeviceState").ok() == Some(1))
+}
+
+pub fn has_backup(guid: &str) -> bool {
+    LOCAL_MACHINE.open(backup_path(guid)).is_ok()
+}
+
+/// Olvida los ajustes y el respaldo de una salida que ya no existe en
+/// Windows. Si existe, no se toca.
+pub fn forget(guid: &str) {
+    if LOCAL_MACHINE.open(endpoint_path(guid)).is_ok() {
+        return;
+    }
+    let _ = LOCAL_MACHINE.remove_tree(backup_path(guid));
+    if let Some(key) = ids::output_key(guid) {
+        let _ = LOCAL_MACHINE.remove_tree(key);
+    }
+}
+
 /// Los ajustes de la salida como los verá el efecto.
-fn read_settings(guid: &str) -> SoundSettings {
+pub fn read_settings(guid: &str) -> SoundSettings {
     match ids::output_key(guid).and_then(|p| LOCAL_MACHINE.open(p).ok()) {
         Some(key) => SoundSettings::read(|name| key.get_u32(name).ok()),
         None => SoundSettings::default(),

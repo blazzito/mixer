@@ -19,10 +19,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::appkind;
 use crate::audio::ComThread;
 use crate::audio::beep;
-use crate::appkind;
-use crate::tr;
 use crate::audio::device_policy::{self, DevicePolicy};
 use crate::audio::devices::{DeviceEnumerator, DeviceInfo, DeviceWatch};
 use crate::audio::endpoint::{Endpoint, EndpointMeter, EndpointVolume, OpenStream};
@@ -32,12 +31,15 @@ use crate::audio::policy::AudioPolicy;
 use crate::audio::sessions::{AudioSession, DeviceSessions, SessionWatch};
 use crate::audio::volume_keys::{VolumeKey, VolumeKeys};
 use crate::audio::{icons, process};
+use crate::device_notice::{self, DeviceOsd, Snapshot};
+use crate::effects::{self, Feature};
 use crate::encode;
 use crate::logs;
 use crate::state::{
     self, CURRENT_VERSION, Channel, ChannelPatch, Config, ConfigError, ConfigStore, Loaded,
     MicHotkey, MicHotkeyMode, OsdPosition, Settings, Theme, WindowState,
 };
+use crate::tr;
 use crate::voz;
 
 /// Espera tras el último cambio antes de guardar (agrupa los arrastres de slider).
@@ -62,6 +64,10 @@ const IGNORED_EXES: [&str; 1] = ["audiodg.exe"];
 /// devuelven al predeterminado y al 100 %: al cambiar de dispositivo, Windows
 /// le crea una sesión nueva con el volumen que recordaba (p. ej. el 30 % del canal).
 const RELEASE_GRACE: Duration = Duration::from_secs(10);
+/// Tras conectar o quitar un micrófono, durante este rato se vuelve a poner
+/// el de la prioridad si Windows elige otro (como mucho estas veces).
+const MIC_SETTLE: Duration = Duration::from_secs(5);
+const MIC_SETTLE_TRIES: u32 = 3;
 fn mic_policy_unavailable() -> &'static str {
     tr!(
         "Windows no permite cambiar el micrófono ni \"Escuchar este dispositivo\" en este equipo.",
@@ -156,6 +162,8 @@ pub trait UiSink: Send + 'static {
     fn mic_osd_held_muted(&self, _muted: bool) {}
     /// Aviso en pantalla del volumen de un canal (lo movió el dial).
     fn volume_osd(&self, _view: VolumeOsd, _position: OsdPosition) {}
+    /// Aviso en pantalla: se conectó o desconectó un dispositivo.
+    fn device_osd(&self, _view: DeviceOsd, _position: OsdPosition) {}
 }
 
 /// Lo que muestra el aviso de volumen. `name` es texto del usuario: la
@@ -236,9 +244,15 @@ pub enum Request {
     SaveNow,
     /// Las novedades de esta versión ya se vieron.
     DismissUpdateNotes,
-    /// Micrófono predeterminado de Windows. Devuelve el `MicView` nuevo.
-    SetMicDevice {
-        device_id: String,
+    /// Prioridad de salidas de un canal: suena la primera conectada.
+    SetChannelOrder {
+        id: String,
+        order: Vec<String>,
+    },
+    /// Prioridad de micrófonos: el primero conectado es el predeterminado de
+    /// Windows. Devuelve el `MicView` nuevo.
+    SetMicOrder {
+        order: Vec<String>,
     },
     /// Volumen de Windows del micrófono predeterminado.
     SetMicVolume {
@@ -286,6 +300,17 @@ pub enum Request {
     /// Las salidas con su "Mejorar sonido" y los micrófonos con su "Mejorar
     /// voz" (Configuración > Dispositivos).
     DevicesOverview,
+    /// ¿Necesitan un arreglo los efectos? (ver `effects.rs`).
+    EffectsHealth,
+    /// Argumentos del ayudante para arreglarlos.
+    EffectsFixArgs,
+    /// El usuario descartó el aviso.
+    DismissEffects,
+    /// Otros dispositivos con el efecto, y sus ajustes ("Copiar ajustes de…").
+    EffectSources {
+        feature: effects::Feature,
+        device_id: String,
+    },
     /// ¿Es `device_id` una salida conectada? (antes de tocar su efecto).
     CheckOutput {
         device_id: String,
@@ -372,12 +397,20 @@ pub struct Requester(Sender<Msg>);
 impl Requester {
     pub fn request(&self, request: Request) -> Reply {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.0
-            .send(Msg::Request(request, reply_tx))
-            .map_err(|_| tr!("El motor de audio no está disponible.", "The audio engine isn't available.").to_string())?;
-        reply_rx
-            .recv_timeout(REPLY_TIMEOUT)
-            .map_err(|_| tr!("El motor de audio no respondió.", "The audio engine didn't respond.").to_string())?
+        self.0.send(Msg::Request(request, reply_tx)).map_err(|_| {
+            tr!(
+                "El motor de audio no está disponible.",
+                "The audio engine isn't available."
+            )
+            .to_string()
+        })?;
+        reply_rx.recv_timeout(REPLY_TIMEOUT).map_err(|_| {
+            tr!(
+                "El motor de audio no respondió.",
+                "The audio engine didn't respond."
+            )
+            .to_string()
+        })?
     }
 }
 
@@ -520,6 +553,8 @@ struct MicView<'a> {
     devices: &'a [DeviceInfo],
     /// Micrófonos deshabilitados en Windows.
     disabled_devices: &'a [DeviceInfo],
+    /// Prioridad elegida (vacía si el usuario no ha ordenado).
+    device_order: &'a [String],
     /// Micrófonos recordados que no están conectados.
     missing_devices: Vec<&'a DeviceInfo>,
     /// Micrófono predeterminado de Windows (el que maneja la columna).
@@ -557,7 +592,18 @@ struct NotesView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RouteView<'a> {
+    id: &'a str,
+    device_id: Option<&'a str>,
+    device_order: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DevicesView<'a> {
+    /// Salida elegida y prioridad de cada canal (cambian si un aparato
+    /// vuelve con otro código).
+    routes: Vec<RouteView<'a>>,
     devices: &'a [DeviceInfo],
     disabled_devices: &'a [DeviceInfo],
     missing_devices: Vec<&'a DeviceInfo>,
@@ -639,6 +685,11 @@ struct Engine<'com, U: UiSink> {
     device_policy: Option<DevicePolicy<'com>>,
     inputs: Vec<DeviceInfo>,
     disabled_inputs: Vec<DeviceInfo>,
+    /// Cambiaron los micrófonos conectados: desde cuándo se aplica la
+    /// prioridad y cuántas veces más puede corregir a Windows.
+    mic_settling: Option<(Instant, u32)>,
+    /// Se conectó o desconectó algo: se avisa cuando se asiente.
+    device_change: Option<device_notice::Change>,
     mic: Option<Mic<'com>>,
     /// Por qué no se pudo abrir el micrófono para el medidor.
     meter_note: Option<MeterNote>,
@@ -722,6 +773,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
             device_policy,
             inputs: Vec::new(),
             disabled_inputs: Vec::new(),
+            mic_settling: None,
+            device_change: None,
             mic: None,
             meter_note: None,
             window_focused: false,
@@ -769,6 +822,8 @@ impl<'com, U: UiSink> Engine<'com, U> {
         if let Err(e) = engine.sync_mic_hotkey() {
             engine.warnings.push(e.to_string());
         }
+        // La prioridad de micrófonos pudo cambiar con Mixer cerrado.
+        let _ = engine.prefer_mic();
         engine.enforce_push_to_talk();
         engine.apply_all();
         engine.update_apps();
@@ -839,7 +894,165 @@ impl<'com, U: UiSink> Engine<'com, U> {
         true
     }
 
+    /// ¿Está el dispositivo en las listas que muestra Mixer (conectado,
+    /// deshabilitado o recordado)?
+    fn is_listed(&self, id: &str, input: bool) -> bool {
+        let (active, off, known) = if input {
+            (
+                &self.inputs,
+                &self.disabled_inputs,
+                &self.config.known_inputs,
+            )
+        } else {
+            (
+                &self.outputs,
+                &self.disabled_outputs,
+                &self.config.known_outputs,
+            )
+        };
+        state::is_plausible_device_id(id)
+            && [active, off, known]
+                .into_iter()
+                .flatten()
+                .any(|d| d.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Pone de predeterminado en Windows el primer micrófono conectado de la
+    /// prioridad (si el usuario la tiene y no lo es ya).
+    fn prefer_mic(&mut self) -> Result<(), ConfigError> {
+        let wanted = self.config.input_order.iter().find_map(|id| {
+            self.inputs
+                .iter()
+                .find(|d| d.id.eq_ignore_ascii_case(id))
+                .map(|d| d.id.clone())
+        });
+        let (Some(wanted), Some(policy)) = (wanted, &self.device_policy) else {
+            return Ok(());
+        };
+        let console = self.devices.default_input_id().ok().flatten();
+        if console
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&wanted))
+        {
+            return Ok(());
+        }
+        // El de comunicaciones solo se cambia si era el mismo que el
+        // predeterminado: si el usuario eligió otro para llamadas, se respeta.
+        let communications = self
+            .devices
+            .default_communications_input_id()
+            .ok()
+            .flatten();
+        let result = policy.set_default(&wanted, console == communications);
+        self.refresh_inputs();
+        result.map_err(|e| {
+            logs::warn(&format!("No se pudo cambiar el micrófono: {e}"));
+            ConfigError::Audio(mic_change_failed())
+        })
+    }
+
+    fn effects_health(&self) -> effects::Health {
+        effects::check(&self.outputs, &self.inputs, &self.config.replaced_devices)
+    }
+
+    /// Los demás dispositivos (también los recordados, sin conectar) que
+    /// tienen ese efecto puesto, con sus ajustes.
+    fn effect_sources(&self, feature: Feature, except: &str) -> Vec<Value> {
+        let (active, known) = match feature {
+            Feature::Voice => (&self.inputs, &self.config.known_inputs),
+            Feature::Sound => (&self.outputs, &self.config.known_outputs),
+        };
+        let mut seen = BTreeSet::from([except.to_lowercase()]);
+        active
+            .iter()
+            .chain(known)
+            .filter(|d| seen.insert(d.id.to_lowercase()))
+            .filter_map(|d| {
+                let settings = match feature {
+                    Feature::Voice => json!(voz::settings(&d.id).ok()?),
+                    Feature::Sound => json!(crate::sound::settings(&d.id).ok()?),
+                };
+                Some(json!({ "id": d.id, "name": d.name, "settings": settings }))
+            })
+            .collect()
+    }
+
+    /// Dispositivos conectados y por dónde suena todo, ahora.
+    fn device_snapshot(&self) -> Snapshot {
+        let default = self.default_output.clone();
+        let routes = std::iter::once((String::new(), default.clone()))
+            .chain(self.config.channels.iter().map(|c| {
+                let output = self.desired_output(c).or_else(|| default.clone());
+                (c.id.clone(), output)
+            }))
+            .collect();
+        Snapshot {
+            outputs: self.outputs.clone(),
+            inputs: self.inputs.clone(),
+            disabled: self
+                .disabled_outputs
+                .iter()
+                .chain(&self.disabled_inputs)
+                .map(|d| d.id.clone())
+                .collect(),
+            routes,
+            mic: self.mic.as_ref().map(|m| m.endpoint.id.clone()),
+        }
+    }
+
+    /// Tras consultar a Windows: si cambiaron los conectados, se avisará
+    /// cuando pase un momento sin más cambios.
+    fn note_device_change(&mut self, before: Snapshot) {
+        if before.same_devices(&self.device_snapshot()) {
+            return;
+        }
+        let now = Instant::now();
+        let due = now + device_notice::SETTLE;
+        match &mut self.device_change {
+            Some(change) => change.due = due,
+            None => {
+                self.device_change = Some(device_notice::Change {
+                    before,
+                    since: now,
+                    due,
+                });
+            }
+        }
+    }
+
+    fn device_change_settled(&mut self) {
+        let now = Instant::now();
+        if self.device_change.as_ref().is_none_or(|c| now < c.due) {
+            return;
+        }
+        let Some(mut change) = self.device_change.take() else {
+            return;
+        };
+        let current = self.device_snapshot();
+        if current.is_empty() && change.since.elapsed() < device_notice::RESTART_GRACE {
+            // Probablemente se reinicia el audio de Windows: se espera.
+            change.due = now + device_notice::SETTLE;
+            self.device_change = Some(change);
+            return;
+        }
+        let osd = self.config.settings.osd;
+        let light = self.config.settings.theme == Theme::Light;
+        if osd.devices
+            && let Some(view) = device_notice::compare(&change.before, &current, light)
+        {
+            self.ui.device_osd(view, osd.position);
+        }
+    }
+
     fn process(&mut self, pending: Pending) {
+        let before = (pending.devices || pending.inputs).then(|| self.device_snapshot());
+        self.process_batch(pending);
+        if let Some(before) = before {
+            self.note_device_change(before);
+        }
+    }
+
+    fn process_batch(&mut self, pending: Pending) {
         if pending.devices {
             self.refresh_devices();
             self.emit_master();
@@ -848,7 +1061,26 @@ impl<'com, U: UiSink> Engine<'com, U> {
             self.emit_master();
         }
         if pending.devices || pending.inputs {
+            let ids = |list: &[DeviceInfo]| list.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+            let before = ids(&self.inputs);
             self.refresh_inputs();
+            if ids(&self.inputs) != before {
+                // Se conectó o se quitó uno: manda la prioridad. Windows puede
+                // elegir otro por su cuenta un momento después, así que se
+                // insiste un poco; pasado ese rato, se respeta lo que haya.
+                self.mic_settling = Some((Instant::now(), MIC_SETTLE_TRIES));
+            }
+            if let Some((since, tries)) = self.mic_settling {
+                if tries == 0 || since.elapsed() > MIC_SETTLE {
+                    self.mic_settling = None;
+                } else {
+                    let default = self.mic.as_ref().map(|m| m.endpoint.id.clone());
+                    let _ = self.prefer_mic();
+                    if self.mic.as_ref().map(|m| m.endpoint.id.clone()) != default {
+                        self.mic_settling = Some((since, tries - 1));
+                    }
+                }
+            }
             self.emit_mic();
         } else if pending.mic {
             // Si la lectura falla, se queda el valor que había.
@@ -941,10 +1173,15 @@ impl<'com, U: UiSink> Engine<'com, U> {
         // el micrófono: se mira cada `LIVENESS_INTERVAL`.
         let mic = (!self.levels_enabled && self.mic.is_some())
             .then(|| LIVENESS_INTERVAL.saturating_sub(self.last_liveness.elapsed()));
-        [levels, save, mic].into_iter().flatten().min()
+        let notice = self
+            .device_change
+            .as_ref()
+            .map(|c| c.due.saturating_duration_since(Instant::now()));
+        [levels, save, mic, notice].into_iter().flatten().min()
     }
 
     fn tick(&mut self) {
+        self.device_change_settled();
         if self.dirty_since.is_some_and(|t| t.elapsed() >= SAVE_DELAY) {
             self.save_now();
         }
@@ -1065,11 +1302,20 @@ impl<'com, U: UiSink> Engine<'com, U> {
             }
             Request::SetChannelDevice { id, device_id } => {
                 if let Some(device) = &device_id
-                    && !self.outputs.iter().any(|d| &d.id == device)
+                    && !self.is_listed(device, false)
                 {
                     return Err(ConfigError::UnknownDevice(device.clone()));
                 }
                 self.config.set_channel_device(&id, device_id)?;
+                for exe in self.config.apps_in(&id) {
+                    self.apply_exe(&exe);
+                }
+            }
+            Request::SetChannelOrder { id, order } => {
+                if let Some(unknown) = order.iter().find(|d| !self.is_listed(d, false)) {
+                    return Err(ConfigError::UnknownDevice(unknown.clone()));
+                }
+                self.config.set_channel_order(&id, &order)?;
                 for exe in self.config.apps_in(&id) {
                     self.apply_exe(&exe);
                 }
@@ -1178,6 +1424,37 @@ impl<'com, U: UiSink> Engine<'com, U> {
                     .collect();
                 return Ok(json!({ "outputs": outputs, "inputs": inputs }));
             }
+            Request::EffectsHealth => {
+                let health = self.effects_health();
+                let dismissed = health
+                    .signatures()
+                    .iter()
+                    .all(|s| self.config.effects_dismissed.contains(s));
+                return Ok(json!({
+                    "lost": health.lost,
+                    "outdated": health.outdated,
+                    "dismissed": dismissed,
+                }));
+            }
+            Request::EffectsFixArgs => {
+                let health = self.effects_health();
+                if !health.needs_fix() {
+                    return Ok(Value::Null);
+                }
+                // Si alguno vuelve a fallar después, se avisa otra vez.
+                if !self.config.effects_dismissed.is_empty() {
+                    self.config.effects_dismissed.clear();
+                    self.mark_dirty();
+                }
+                return Ok(Value::String(health.fix_args()));
+            }
+            Request::DismissEffects => {
+                let signatures = self.effects_health().signatures();
+                self.config.dismiss_effects(signatures);
+            }
+            Request::EffectSources { feature, device_id } => {
+                return Ok(Value::Array(self.effect_sources(feature, &device_id)));
+            }
             Request::CheckOutput { device_id } => {
                 let known = state::is_plausible_device_id(&device_id)
                     && self
@@ -1205,34 +1482,18 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 }
                 return Ok(Value::Null);
             }
-            Request::SetMicDevice { device_id } => {
-                if !state::is_plausible_device_id(&device_id)
-                    || !self
-                        .inputs
-                        .iter()
-                        .any(|d| d.id.eq_ignore_ascii_case(&device_id))
-                {
-                    return Err(ConfigError::UnknownDevice(device_id));
+            Request::SetMicOrder { order } => {
+                if let Some(unknown) = order.iter().find(|d| !self.is_listed(d, true)) {
+                    return Err(ConfigError::UnknownDevice(unknown.clone()));
                 }
-                let policy = self
-                    .device_policy
-                    .as_ref()
-                    .ok_or(ConfigError::Audio(mic_policy_unavailable()))?;
-                // El de comunicaciones solo se cambia si era el mismo que el
-                // predeterminado: si el usuario eligió otro para llamadas, se respeta.
-                let console = self.devices.default_input_id().ok().flatten();
-                let communications = self
-                    .devices
-                    .default_communications_input_id()
-                    .ok()
-                    .flatten();
-                let result = policy.set_default(&device_id, console == communications);
-                self.refresh_inputs();
+                if self.device_policy.is_none() {
+                    return Err(ConfigError::Audio(mic_policy_unavailable()));
+                }
+                self.config.set_input_order(&order)?;
+                self.mark_dirty();
+                let result = self.prefer_mic();
                 self.emit_mic();
-                result.map_err(|e| {
-                    logs::warn(&format!("No se pudo cambiar el micrófono: {e}"));
-                    ConfigError::Audio(mic_change_failed())
-                })?;
+                result?;
                 return Ok(self.mic_json());
             }
             Request::SetMicVolume { volume } => {
@@ -1288,7 +1549,9 @@ impl<'com, U: UiSink> Engine<'com, U> {
                 self.refresh_inputs();
                 self.emit_mic();
                 result.map_err(|e| {
-                    logs::warn(&format!("No se pudo habilitar/deshabilitar {device_id}: {e}"));
+                    logs::warn(&format!(
+                        "No se pudo habilitar/deshabilitar {device_id}: {e}"
+                    ));
                     ConfigError::Audio(device_enable_failed())
                 })?;
                 return Ok(Value::Null);
@@ -1530,7 +1793,10 @@ impl<'com, U: UiSink> Engine<'com, U> {
         &self,
         change: impl FnOnce(&EndpointVolume<'com>) -> crate::audio::AudioResult<()>,
     ) -> Result<(), ConfigError> {
-        let master = self.master.as_ref().ok_or(ConfigError::Audio(no_output()))?;
+        let master = self
+            .master
+            .as_ref()
+            .ok_or(ConfigError::Audio(no_output()))?;
         change(&master.volume).map_err(|e| {
             logs::warn(&format!("No se pudo cambiar el volumen de la salida: {e}"));
             ConfigError::Audio(master_change_failed())
@@ -1606,18 +1872,33 @@ impl<'com, U: UiSink> Engine<'com, U> {
     // --- Consultas a Windows -------------------------------------------------
 
     fn refresh_devices(&mut self) {
+        let disabled = match self.devices.disabled_outputs() {
+            Ok(disabled) => {
+                self.disabled_outputs = disabled;
+                true
+            }
+            Err(e) => {
+                logs::warn(&format!(
+                    "No se pudo listar las salidas deshabilitadas: {e}"
+                ));
+                false
+            }
+        };
         match self.devices.outputs() {
             Ok(outputs) => {
                 self.outputs = outputs;
+                // Sin la lista de deshabilitados no se sabe cuáles faltan.
+                if disabled {
+                    let present: Vec<&DeviceInfo> =
+                        self.outputs.iter().chain(&self.disabled_outputs).collect();
+                    let moved = self.config.adopt_outputs(&self.outputs, &present);
+                    self.note_moved(&moved);
+                }
                 if self.config.remember_outputs(&self.outputs) {
                     self.mark_dirty();
                 }
             }
             Err(e) => logs::warn(&format!("No se pudo listar las salidas: {e}")),
-        }
-        match self.devices.disabled_outputs() {
-            Ok(disabled) => self.disabled_outputs = disabled,
-            Err(e) => logs::warn(&format!("No se pudo listar las salidas deshabilitadas: {e}")),
         }
         match self.devices.default_output_id() {
             Ok(default) => self.default_output = default,
@@ -1651,12 +1932,34 @@ impl<'com, U: UiSink> Engine<'com, U> {
         self.emit_devices();
     }
 
+    /// Aparatos reconocidos con un código nuevo: se guarda y se anota.
+    fn note_moved(&mut self, moved: &[(String, String)]) {
+        for (old, new) in moved {
+            logs::warn(&format!(
+                "Mismo dispositivo con otro código: {old} -> {new}"
+            ));
+        }
+        if !moved.is_empty() {
+            self.mark_dirty();
+        }
+    }
+
     fn emit_devices(&self) {
         let view = DevicesView {
             devices: &self.outputs,
             disabled_devices: &self.disabled_outputs,
             missing_devices: self.missing_outputs(),
             default_device_id: self.default_output.as_deref(),
+            routes: self
+                .config
+                .channels
+                .iter()
+                .map(|c| RouteView {
+                    id: &c.id,
+                    device_id: c.device_id.as_deref(),
+                    device_order: &c.device_order,
+                })
+                .collect(),
         };
         self.ui.emit(
             events::DEVICES_CHANGED,
@@ -1665,11 +1968,19 @@ impl<'com, U: UiSink> Engine<'com, U> {
     }
 
     fn missing_outputs(&self) -> Vec<&DeviceInfo> {
-        missing(&self.config.known_outputs, &self.outputs, &self.disabled_outputs)
+        missing(
+            &self.config.known_outputs,
+            &self.outputs,
+            &self.disabled_outputs,
+        )
     }
 
     fn missing_inputs(&self) -> Vec<&DeviceInfo> {
-        missing(&self.config.known_inputs, &self.inputs, &self.disabled_inputs)
+        missing(
+            &self.config.known_inputs,
+            &self.inputs,
+            &self.disabled_inputs,
+        )
     }
 
     /// Abre el volumen de Windows de la salida `id`, con aviso de cambios externos.
@@ -1689,18 +2000,32 @@ impl<'com, U: UiSink> Engine<'com, U> {
     /// Lista de micrófonos y el predeterminado. El micrófono abierto solo se
     /// cambia si ya no es el predeterminado o se desconectó.
     fn refresh_inputs(&mut self) {
+        let disabled = match self.devices.disabled_inputs() {
+            Ok(disabled) => {
+                self.disabled_inputs = disabled;
+                true
+            }
+            Err(e) => {
+                logs::warn(&format!(
+                    "No se pudo listar los micrófonos deshabilitados: {e}"
+                ));
+                false
+            }
+        };
         match self.devices.inputs() {
             Ok(inputs) => {
                 self.inputs = inputs;
+                if disabled {
+                    let present: Vec<&DeviceInfo> =
+                        self.inputs.iter().chain(&self.disabled_inputs).collect();
+                    let moved = self.config.adopt_inputs(&self.inputs, &present);
+                    self.note_moved(&moved);
+                }
                 if self.config.remember_inputs(&self.inputs) {
                     self.mark_dirty();
                 }
             }
             Err(e) => logs::warn(&format!("No se pudo listar los micrófonos: {e}")),
-        }
-        match self.devices.disabled_inputs() {
-            Ok(disabled) => self.disabled_inputs = disabled,
-            Err(e) => logs::warn(&format!("No se pudo listar los micrófonos deshabilitados: {e}")),
         }
         let default = match self.devices.default_input_id() {
             Ok(default) => default,
@@ -1861,6 +2186,7 @@ impl<'com, U: UiSink> Engine<'com, U> {
         MicView {
             devices: &self.inputs,
             disabled_devices: &self.disabled_inputs,
+            device_order: &self.config.input_order,
             missing_devices: self.missing_inputs(),
             default_device_id: self.mic.as_ref().map(|m| m.endpoint.id.as_str()),
             volume: volume.and_then(|v| v.level().ok()),
@@ -1950,13 +2276,23 @@ impl<'com, U: UiSink> Engine<'com, U> {
 
     // --- Aplicar a Windows ---------------------------------------------------
 
-    /// Salida que corresponde al canal: su dispositivo si está conectado; si
-    /// no, el predeterminado de Windows (`None`).
+    /// Salida que corresponde al canal: la primera conectada de su prioridad.
+    /// Las que no ha ordenado van detrás, empezando por la predeterminada de
+    /// Windows (igual que `rankedDevices` en la interfaz). `None` = el canal
+    /// sigue al predeterminado, o no hay salidas.
     fn desired_output(&self, channel: &Channel) -> Option<String> {
-        channel
-            .device_id
-            .clone()
-            .filter(|id| self.outputs.iter().any(|d| &d.id == id))
+        let first = channel.device_id.as_ref()?;
+        let active = |id: &String| {
+            self.outputs
+                .iter()
+                .find(|d| d.id.eq_ignore_ascii_case(id))
+                .map(|d| d.id.clone())
+        };
+        std::iter::once(first)
+            .chain(&channel.device_order)
+            .chain(&self.default_output)
+            .find_map(active)
+            .or_else(|| self.outputs.first().map(|d| d.id.clone()))
     }
 
     /// Aplica salida y volumen a todas las sesiones de una app asignada.
@@ -2313,7 +2649,6 @@ fn fallback_name(exe: &str) -> String {
         None => exe.to_string(),
     }
 }
-
 
 /// Los recordados que ni están conectados ni deshabilitados.
 fn missing<'a>(

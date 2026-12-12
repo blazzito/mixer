@@ -66,7 +66,7 @@ fn settings_key(endpoint_id: &str) -> Option<windows_registry::Key> {
 }
 
 /// ¿Tiene la salida el efecto puesto en sus `FxProperties`?
-fn installed(endpoint_id: &str) -> bool {
+pub(crate) fn installed(endpoint_id: &str) -> bool {
     let Some(guid) = ids::mic_guid(endpoint_id) else {
         return false;
     };

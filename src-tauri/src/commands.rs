@@ -7,8 +7,8 @@
 use tauri::{Manager, State};
 
 use crate::engine::{EngineHandle, Reply, Request};
-use crate::{tr, trf};
 use crate::state::ChannelPatch;
+use crate::{tr, trf};
 
 /// Lista de comandos para el manifiesto de permisos (build.rs la repite).
 pub const NAMES: &[&str] = &[
@@ -36,7 +36,8 @@ pub const NAMES: &[&str] = &[
     "window_start_drag",
     "window_is_maximized",
     "window_ready",
-    "set_mic_device",
+    "set_mic_order",
+    "set_channel_order",
     "set_device_enabled",
     "forget_device",
     "set_mic_volume",
@@ -62,6 +63,10 @@ pub const NAMES: &[&str] = &[
     "get_sound_meters",
     "stop_sound_meters",
     "set_sound_settings",
+    "get_effects_health",
+    "fix_effects",
+    "dismiss_effects",
+    "get_effect_sources",
     "install_sound",
     "remove_sound",
     "save_sound_preset",
@@ -72,7 +77,13 @@ async fn call(engine: State<'_, EngineHandle>, request: Request) -> Reply {
     let requester = engine.requester();
     tauri::async_runtime::spawn_blocking(move || requester.request(request))
         .await
-        .map_err(|_| tr!("El motor de audio no respondió.", "The audio engine didn't respond.").to_string())?
+        .map_err(|_| {
+            tr!(
+                "El motor de audio no respondió.",
+                "The audio engine didn't respond."
+            )
+            .to_string()
+        })?
 }
 
 #[tauri::command]
@@ -194,10 +205,21 @@ pub fn dismiss_update_notes(engine: State<'_, EngineHandle>) {
     engine.post(Request::DismissUpdateNotes);
 }
 
-/// Micrófono predeterminado de Windows. Devuelve el estado nuevo del micrófono.
+/// Prioridad de micrófonos: el primero conectado es el predeterminado de
+/// Windows. Devuelve el estado nuevo del micrófono.
 #[tauri::command]
-pub async fn set_mic_device(engine: State<'_, EngineHandle>, device_id: String) -> Reply {
-    call(engine, Request::SetMicDevice { device_id }).await
+pub async fn set_mic_order(engine: State<'_, EngineHandle>, order: Vec<String>) -> Reply {
+    call(engine, Request::SetMicOrder { order }).await
+}
+
+/// Prioridad de salidas de un canal: suena la primera conectada.
+#[tauri::command]
+pub async fn set_channel_order(
+    engine: State<'_, EngineHandle>,
+    id: String,
+    order: Vec<String>,
+) -> Reply {
+    call(engine, Request::SetChannelOrder { id, order }).await
 }
 
 /// Olvida un dispositivo desconectado que Mixer recordaba.
@@ -324,11 +346,34 @@ enum SetupTarget {
     Output(String),
 }
 
+/// Ejecuta el ayudante como administrador y espera. Leerlo y comprobarlo
+/// (varios MB) va fuera del hilo de comandos; queda bloqueado contra
+/// escritura hasta que termina.
+async fn run_helper(
+    args: String,
+) -> Result<Result<crate::audio::elevate::Elevated, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let setup = crate::voz::verified_setup()?;
+        Ok::<_, String>(
+            crate::audio::elevate::run(&setup.path, &args).map_err(|e| e.to_string()),
+        )
+    })
+    .await
+    .map_err(|_| {
+        tr!(
+            "El instalador no respondió.",
+            "The installer didn't respond."
+        )
+        .to_string()
+    })?
+}
+
 async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: SetupTarget) -> Reply {
-    use crate::audio::elevate::{self, Elevated};
+    use crate::audio::elevate::Elevated;
     use crate::voz;
 
     let requester = engine.requester();
+    let dismisser = engine.requester();
     let (feature, device) = match target {
         SetupTarget::Mic => (
             tr!("Mejorar voz", "Enhance voice"),
@@ -357,14 +402,7 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
             .ok_or(tr!("Salida no válida.", "Invalid output."))?
         }
     };
-    // Leer y comprobar el ayudante (varios MB) fuera del hilo de comandos.
-    // Queda bloqueado contra escritura hasta que termina.
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let setup = voz::verified_setup()?;
-        Ok::<_, String>(elevate::run(&setup.path, &args))
-    })
-    .await
-    .map_err(|_| tr!("El instalador no respondió.", "The installer didn't respond.").to_string())??;
+    let outcome = run_helper(args).await?;
     // Pase lo que pase, la tarjeta muestra el estado real.
     if matches!(target, SetupTarget::Mic) {
         let _ =
@@ -375,11 +413,20 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
         SetupTask::Remove => tr!("quitar", "remove"),
     };
     let device_lc = device.to_lowercase();
+    if matches!(task, SetupTask::Remove) && matches!(outcome, Ok(Elevated::Exited(0))) {
+        // Lo quitó el usuario: que no se le ofrezca volver a ponerlo.
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            dismisser.request(Request::DismissEffects)
+        })
+        .await;
+    }
     match outcome {
         Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
-        Ok(Elevated::Cancelled) => {
-            Err(tr!("Cancelado: no se cambió nada.", "Cancelled: nothing was changed.").into())
-        }
+        Ok(Elevated::Cancelled) => Err(tr!(
+            "Cancelado: no se cambió nada.",
+            "Cancelled: nothing was changed."
+        )
+        .into()),
         Ok(Elevated::Exited(voz::SETUP_VENDOR_EFFECT)) => Err(trf!(
             "{device} ya trae un efecto de audio de otro programa en el mismo sitio y {feature} todavía no puede convivir con él. No se cambió nada.",
             "{device} already has an audio effect from another program in the same place, and {feature} can't coexist with it yet. Nothing was changed."
@@ -389,7 +436,9 @@ async fn run_setup(engine: State<'_, EngineHandle>, task: SetupTask, target: Set
             "Windows didn't load {feature} on {device_lc}. It was left as it was."
         )),
         Ok(Elevated::Exited(code)) => {
-            crate::logs::warn(&format!("{feature}: el ayudante ({verb}) terminó con {code}"));
+            crate::logs::warn(&format!(
+                "{feature}: el ayudante ({verb}) terminó con {code}"
+            ));
             Err(trf!(
                 "No se pudo {verb} {feature}. Quedó como estaba.",
                 "Couldn't {verb} {feature}. It was left as it was."
@@ -474,6 +523,77 @@ pub async fn set_sound_settings(
         .to_string()
     })?;
     Ok(serde_json::Value::Null)
+}
+
+/// ¿Necesitan un arreglo los efectos? (versión vieja, quitados por Windows o
+/// de un dispositivo que volvió con otro código).
+#[tauri::command]
+pub async fn get_effects_health(engine: State<'_, EngineHandle>) -> Reply {
+    call(engine, Request::EffectsHealth).await
+}
+
+/// Descarta el aviso (sigue en Configuración > Dispositivos).
+#[tauri::command]
+pub async fn dismiss_effects(engine: State<'_, EngineHandle>) -> Reply {
+    call(engine, Request::DismissEffects).await
+}
+
+/// "Copiar ajustes de…": los demás dispositivos con ese efecto.
+#[tauri::command]
+pub async fn get_effect_sources(
+    engine: State<'_, EngineHandle>,
+    feature: crate::effects::Feature,
+    device_id: String,
+) -> Reply {
+    call(engine, Request::EffectSources { feature, device_id }).await
+}
+
+/// Arregla los efectos: todo con un solo permiso de administrador. Qué hay
+/// que arreglar lo decide el motor, no la interfaz.
+#[tauri::command]
+pub async fn fix_effects(engine: State<'_, EngineHandle>) -> Reply {
+    use crate::audio::elevate::Elevated;
+
+    let args = call(engine.clone(), Request::EffectsFixArgs).await?;
+    let Some(args) = args.as_str() else {
+        return Ok(serde_json::Value::Null); // ya no hace falta
+    };
+    let outcome = run_helper(args.to_owned()).await?;
+    let _ = call(engine, Request::EmitMic).await;
+    match outcome {
+        Ok(Elevated::Exited(0)) => Ok(serde_json::Value::Null),
+        Ok(Elevated::Cancelled) => Err(tr!(
+            "Cancelado: no se cambió nada.",
+            "Cancelled: nothing was changed."
+        )
+        .into()),
+        Ok(Elevated::Exited(code)) => {
+            crate::logs::warn(&format!("Arreglar efectos: el ayudante terminó con {code}"));
+            Err(match code {
+                crate::voz::SETUP_VENDOR_EFFECT => tr!(
+                    "Uno de los dispositivos ya tiene un efecto de otro programa en el mismo sitio: ese no se tocó.",
+                    "One of the devices already has another program's effect in the same place: that one wasn't touched."
+                ),
+                crate::voz::SETUP_NOT_LOADED => tr!(
+                    "Windows no cargó el efecto en uno de los dispositivos.",
+                    "Windows didn't load the effect on one of the devices."
+                ),
+                _ => tr!(
+                    "No se pudieron arreglar todos los efectos.",
+                    "Couldn't fix all the effects."
+                ),
+            }
+            .into())
+        }
+        Err(e) => {
+            crate::logs::warn(&format!("Arreglar efectos: {e}"));
+            Err(tr!(
+                "No se pudo abrir el instalador de los efectos.",
+                "Couldn't open the effects installer."
+            )
+            .into())
+        }
+    }
 }
 
 /// "Mejorar sonido": instalarlo en una salida (pide administrador).

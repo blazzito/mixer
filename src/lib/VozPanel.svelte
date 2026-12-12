@@ -15,6 +15,7 @@
   import { curveDb, logFreqs } from "./eqmath";
   import { presetName } from "./eqpresets";
   import { locale, tr } from "./i18n.svelte";
+  import CopySettings from "./CopySettings.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
   import { motionMs } from "./motion";
@@ -387,6 +388,12 @@
       >
         {comparing ? tr("Sin mejora…", "Without enhancement…") : tr("Mantener para comparar", "Hold to compare")}
       </button>
+      <CopySettings
+        kind="voice"
+        deviceId={micId ?? ""}
+        current={() => (settings ? $state.snapshot(settings) : null)}
+        onapply={(s: VozSettings) => update(s)}
+      />
       <div class="seg" role="group" aria-label={tr("Modo del panel", "Panel mode")}>
         <button type="button" aria-pressed={!advanced} onclick={() => setMode(false)}>
           {tr("Simple", "Simple")}
@@ -776,6 +783,7 @@
   .bar,
   footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
     padding: 12px 18px;

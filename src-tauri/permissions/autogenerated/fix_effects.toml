@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fix-effects"
+description = "Enables the fix_effects command without any pre-configured scope."
+commands.allow = ["fix_effects"]
+
+[[permission]]
+identifier = "deny-fix-effects"
+description = "Denies the fix_effects command without any pre-configured scope."
+commands.deny = ["fix_effects"]

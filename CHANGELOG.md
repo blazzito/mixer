@@ -3,6 +3,27 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.9.0
+
+- Prioridad de dispositivos: ordena las salidas de cada canal (y los
+  micrófonos) arrastrando las barritas de la lista. Suena el primero que
+  esté conectado; si se desconecta, el siguiente, y vuelve al
+  reconectarlo. Un clic en un dispositivo lo pone el primero.
+- Si Windows vuelve a registrar tus auriculares o tu micrófono con otro
+  código (al actualizarse o al cambiar de puerto USB), Mixer los reconoce
+  y conserva sus canales y su lugar en la lista.
+- Aviso en pantalla al conectar o desconectar un dispositivo, que dice
+  por dónde sigue el sonido. Se apaga en Configuración > Avisos.
+- Reparar los efectos: si Windows quita Mejorar voz o Mejorar sonido de
+  un dispositivo, Mixer avisa y los vuelve a poner con los mismos
+  ajustes. Igual para actualizarlos cuando haya una versión nueva, todo
+  con un solo permiso de administrador.
+- Copiar ajustes de… en Mejorar voz y Mejorar sonido, para usar los de
+  otro dispositivo.
+- El icono de Mixer se queda siempre visible junto al reloj. Se cambia en
+  Configuración > General.
+- Corregido: elegir para un canal un dispositivo desconectado daba error.
+
 ## 0.8.0
 
 - Mixer en inglés: en Configuración > General elige el idioma

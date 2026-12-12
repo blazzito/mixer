@@ -4,18 +4,25 @@
   // El menú usa la API "popover" (capa superior: no lo recorta la columna).
   // Sin `channel` es el selector del micrófono: lista las entradas y elegir
   // una la hace la predeterminada de Windows (no hay opción "Predeterminado").
+  //
+  // La lista es una prioridad: se usa el primero conectado y, si se va, el
+  // siguiente. Se ordena arrastrando las barritas (o con las flechas sobre
+  // ellas); elegir uno lo pone el primero.
+  //
   // Cada dispositivo tiene una X que lo deshabilita en Windows (como el panel
   // de Sonido); los deshabilitados van en un grupo plegado al final, con un
   // check para habilitarlos de nuevo. Los que Mixer recuerda y están
-  // desconectados siguen en la lista, en amarillo y con advertencia; su X
-  // los olvida. Un canal puede elegir uno desconectado (sonará al volver).
+  // desconectados siguen en su lugar, en amarillo y con advertencia; su X
+  // los olvida.
   import { tr } from "./i18n.svelte";
   import { tick } from "svelte";
+  import { flip } from "svelte/animate";
   import type { Channel, Device } from "./api";
   import { deviceIcon, shortDeviceName } from "./devices";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
   import { mixer } from "./mixer.svelte";
+  import { motionMs } from "./motion";
 
   let { channel = null }: { channel?: Channel | null } = $props();
 
@@ -35,7 +42,15 @@
   const disabledDevices = $derived(
     mic ? mic.disabledDevices : (mixer.data?.disabledDevices ?? []),
   );
-  const missingDevices = $derived(mic ? mic.missingDevices : (mixer.data?.missingDevices ?? []));
+  const ranked = $derived(mixer.rankedDevices(channel));
+  /** Orden mientras se arrastra (ids); se guarda al soltar. */
+  let dragOrder = $state<string[] | null>(null);
+  let dragging = $state<string | null>(null);
+  const rows = $derived(
+    dragOrder
+      ? dragOrder.map((id) => ranked.find((d) => d.id === id)).filter((d): d is Device => !!d)
+      : ranked,
+  );
   // Habilitar y deshabilitar usan la misma interfaz de Windows que el micrófono.
   const canToggle = $derived(mixer.data?.mic.policyAvailable ?? false);
   const current = $derived(
@@ -46,6 +61,8 @@
   const disconnected = $derived(channel !== null && mixer.isDisconnected(channel));
   const deviceOff = $derived(channel !== null && mixer.isDeviceDisabled(channel));
   const missingCurrent = $derived(channel ? mixer.missingDeviceOf(channel) : undefined);
+  /** No se oye por el preferido, sino por otro de la lista. */
+  const fallback = $derived((disconnected || deviceOff) && current !== undefined);
   const disabled = $derived(
     channel ? !mixer.data?.policyAvailable : !mic?.policyAvailable || devices.length === 0,
   );
@@ -54,20 +71,16 @@
   );
 
   const label = $derived(
-    deviceOff
-      ? tr("Deshabilitado", "Disabled")
+    current
+      ? shortDeviceName(current.name)
       : disconnected
-      ? missingCurrent
-        ? shortDeviceName(missingCurrent.name)
-        : tr("Desconectado", "Disconnected")
-      : current
-        ? shortDeviceName(current.name)
+        ? tr("Desconectado", "Disconnected")
         : channel
           ? tr("Predeterminado de Windows", "Windows default")
           : tr("Sin micrófono", "No microphone"),
   );
   const icon = $derived<IconName>(
-    disconnected ? "warning" : current ? deviceIcon(current) : channel ? "windows" : "mic",
+    current ? deviceIcon(current) : disconnected ? "warning" : channel ? "windows" : "mic",
   );
   const title = $derived(
     channel
@@ -76,16 +89,18 @@
             "Windows no permite cambiar la salida por aplicación en este equipo",
             "Windows doesn't allow changing the output per app on this PC",
           )
-        : deviceOff
-          ? tr(
-              "El dispositivo de este canal está deshabilitado en Windows: sus apps usan el predeterminado. Puedes habilitarlo desde esta lista",
-              "This channel's device is disabled in Windows: its apps use the default. You can enable it from this list",
-            )
+        : fallback
+          ? deviceOff
+            ? tr(
+                `Suena por ${current?.name}: el preferido está deshabilitado en Windows. Puedes habilitarlo desde esta lista`,
+                `Playing through ${current?.name}: the preferred one is disabled in Windows. You can enable it from this list`,
+              )
+            : tr(
+                `Suena por ${current?.name} hasta que vuelva ${missingCurrent?.name ?? "el preferido"}`,
+                `Playing through ${current?.name} until ${missingCurrent?.name ?? "the preferred one"} is back`,
+              )
           : disconnected
-          ? tr(
-              `${missingCurrent?.name ?? "El dispositivo de este canal"} no está conectado: sus apps usan el predeterminado hasta que vuelva`,
-              `${missingCurrent?.name ?? "This channel's device"} isn't connected: its apps use the default until it's back`,
-            )
+          ? tr("No hay salidas conectadas", "No outputs connected")
           : current
             ? current.name
             : tr(
@@ -133,8 +148,62 @@
   function choose(deviceId: string | null): void {
     menu?.hidePopover();
     trigger?.focus();
-    if (channel) mixer.setChannelDevice(channel.id, deviceId);
-    else if (deviceId !== null) mixer.setMicDevice(deviceId);
+    if (deviceId !== null) mixer.preferDevice(channel, deviceId);
+    else if (channel) mixer.setChannelDevice(channel.id, null);
+  }
+
+  // --- Prioridad ---------------------------------------------------------------
+
+  function isMissing(device: Device): boolean {
+    return !devices.some((d) => d.id === device.id);
+  }
+
+  function startDrag(e: PointerEvent, device: Device): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragging = device.id;
+    dragOrder = ranked.map((d) => d.id);
+  }
+
+  function dragMove(e: PointerEvent): void {
+    if (!dragging || !dragOrder || !menu) return;
+    const others = [...menu.querySelectorAll<HTMLElement>("[data-device]")].filter(
+      (row) => row.dataset.device !== dragging,
+    );
+    // La lista no cambia de alto al reordenar: se cuenta por filas fijas.
+    const index = others.filter((row) => {
+      const top = row.offsetTop;
+      const y = e.clientY - menu!.getBoundingClientRect().top + menu!.scrollTop;
+      return y > top + row.offsetHeight / 2;
+    }).length;
+    const next = dragOrder.filter((id) => id !== dragging);
+    next.splice(index, 0, dragging);
+    if (next.join() !== dragOrder.join()) dragOrder = next;
+  }
+
+  function endDrag(save: boolean): void {
+    const order = dragOrder;
+    const changed = order !== null && order.join() !== ranked.map((d) => d.id).join();
+    if (save && order && changed) mixer.setDeviceOrder(channel, order);
+    dragging = null;
+    dragOrder = null;
+  }
+
+  /** Con el foco en las barritas, las flechas mueven el dispositivo. */
+  function keyMove(e: KeyboardEvent, device: Device): void {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const order = ranked.map((d) => d.id);
+    const at = order.indexOf(device.id);
+    const to = at + (e.key === "ArrowUp" ? -1 : 1);
+    if (at < 0 || to < 0 || to >= order.length) return;
+    order.splice(at, 1);
+    order.splice(to, 0, device.id);
+    const handle = e.currentTarget as HTMLElement;
+    mixer.setDeviceOrder(channel, order);
+    void tick().then(() => handle.focus());
   }
 
   function onmenukeydown(e: KeyboardEvent): void {
@@ -184,7 +253,7 @@
   type="button"
   class="trigger"
   class:open
-  class:disconnected
+  class:disconnected={disconnected || deviceOff}
   {disabled}
   {title}
   aria-haspopup="menu"
@@ -200,6 +269,14 @@
   <span class="chevron"><Icon name="chevron" size={14} /></span>
 </button>
 
+<!-- En la ventana y no en las barritas: al reordenar, la fila se mueve en el
+     documento y el navegador puede soltar la captura del puntero. -->
+<svelte:window
+  onpointermove={dragging ? dragMove : undefined}
+  onpointerup={dragging ? () => endDrag(true) : undefined}
+  onpointercancel={dragging ? () => endDrag(false) : undefined}
+/>
+
 <div
   bind:this={menu}
   class="menu"
@@ -209,6 +286,8 @@
   aria-label={channel ? tr("Salidas", "Outputs") : tr("Micrófonos", "Microphones")}
   ontoggle={(e) => {
     open = (e as ToggleEvent).newState === "open";
+    // Cerrado con Esc a medio arrastrar: no se guarda.
+    if (!open) endDrag(false);
     // Cerrado con Esc (el foco estaba en el menú): vuelve al botón.
     const active = document.activeElement;
     if (!open && (active === document.body || menu?.contains(active))) trigger?.focus();
@@ -218,7 +297,7 @@
   {#if channel}
     <button
       type="button"
-      class="item"
+      class="item windows"
       role="menuitemradio"
       aria-checked={channel.deviceId === null}
       title={tr(
@@ -233,21 +312,59 @@
     </button>
     <div class="separator"></div>
   {/if}
-  {#each devices as device (device.id)}
-    <div class="row">
+  {#each rows as device, i (device.id)}
+    {@const missing = isMissing(device)}
+    <div
+      class="row"
+      class:missing
+      class:dragging={dragging === device.id}
+      data-device={device.id}
+      animate:flip={{ duration: motionMs(120) }}
+    >
+      <button
+        type="button"
+        class="grip"
+        title={tr("Arrastra para cambiar la prioridad", "Drag to change the priority")}
+        aria-label={tr(
+          `Prioridad ${i + 1}: ${device.name} (flechas arriba y abajo para moverlo)`,
+          `Priority ${i + 1}: ${device.name} (up and down arrows to move it)`,
+        )}
+        onpointerdown={(e) => startDrag(e, device)}
+        onkeydown={(e) => keyMove(e, device)}
+      >
+        <Icon name="grip" size={16} />
+      </button>
       <button
         type="button"
         class="item"
         role="menuitemradio"
         aria-checked={isCurrent(device)}
-        title={device.name}
+        title={missing
+          ? tr(
+              `${device.name} (desconectado: se usará cuando vuelva, según su lugar en la lista)`,
+              `${device.name} (disconnected: it will be used when it's back, by its place in the list)`,
+            )
+          : device.name}
         onclick={() => choose(device.id)}
       >
-        <Icon name={deviceIcon(device)} size={15} />
+        <Icon name={missing ? "warning" : deviceIcon(device)} size={15} />
         <span class="name">{shortDeviceName(device.name)}</span>
         {#if isCurrent(device)}<span class="check"><Icon name="check" size={14} /></span>{/if}
       </button>
-      {#if canToggle}
+      {#if missing}
+        <button
+          type="button"
+          class="row-action"
+          title={tr("Olvidar este dispositivo", "Forget this device")}
+          aria-label={tr(`Olvidar ${device.name}`, `Forget ${device.name}`)}
+          onclick={() => {
+            mixer.forgetDevice(device.id, channel === null);
+            void tick().then(place);
+          }}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      {:else if canToggle}
         <button
           type="button"
           class="row-action"
@@ -258,46 +375,6 @@
           <Icon name="close" size={13} />
         </button>
       {/if}
-    </div>
-  {/each}
-  {#each missingDevices as device (device.id)}
-    <div class="row missing">
-      {#if channel}
-        <button
-          type="button"
-          class="item"
-          role="menuitemradio"
-          aria-checked={channel.deviceId?.toLowerCase() === device.id.toLowerCase()}
-          title={tr(
-            `${device.name} (desconectado: sus apps usarán el predeterminado hasta que vuelva)`,
-            `${device.name} (disconnected: its apps will use the default until it's back)`,
-          )}
-          onclick={() => choose(device.id)}
-        >
-          <Icon name="warning" size={15} />
-          <span class="name">{shortDeviceName(device.name)}</span>
-          {#if channel.deviceId?.toLowerCase() === device.id.toLowerCase()}
-            <span class="check"><Icon name="check" size={14} /></span>
-          {/if}
-        </button>
-      {:else}
-        <div class="item static" title={tr(`${device.name} (desconectado)`, `${device.name} (disconnected)`)}>
-          <Icon name="warning" size={15} />
-          <span class="name">{shortDeviceName(device.name)}</span>
-        </div>
-      {/if}
-      <button
-        type="button"
-        class="row-action"
-        title={tr("Olvidar este dispositivo", "Forget this device")}
-        aria-label={tr(`Olvidar ${device.name}`, `Forget ${device.name}`)}
-        onclick={() => {
-          mixer.forgetDevice(device.id, channel === null);
-          void tick().then(place);
-        }}
-      >
-        <Icon name="close" size={13} />
-      </button>
     </div>
   {/each}
   {#if disabledDevices.length > 0}
@@ -447,12 +524,44 @@
     color: var(--warning);
   }
 
-  .item.static {
-    cursor: default;
+  .grip {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 26px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: grab;
+    touch-action: none;
   }
 
-  .item.static:hover {
-    background: transparent;
+  .grip:hover,
+  .grip:focus-visible {
+    color: var(--text);
+    outline: none;
+  }
+
+  .grip:focus-visible {
+    background: var(--overlay-1);
+  }
+
+  .row.dragging {
+    z-index: 1;
+    border-radius: 5px;
+    background: var(--overlay-2);
+  }
+
+  .row.dragging .grip {
+    cursor: grabbing;
+  }
+
+  /* Alineado con los nombres de la lista, que llevan las barritas. */
+  .item.windows {
+    padding-left: calc(26px + var(--space-2));
   }
 
   .row.off {
@@ -512,9 +621,11 @@
 
   .item {
     display: flex;
+    flex: 1;
     align-items: center;
     gap: var(--space-2);
     width: 100%;
+    min-width: 0;
     height: 32px;
     padding: 0 var(--space-2);
     border: none;

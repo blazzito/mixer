@@ -14,6 +14,7 @@ import {
   type AppKind,
   type ChannelPatch,
   type Device,
+  type EffectsHealth,
   type LevelsPayload,
   type Master,
   type MicHotkey,
@@ -106,12 +107,20 @@ class Mixer {
           if (this.data) this.data.apps = this.#withPendingAssigns(apps);
           this.#noteHeard(apps);
         }),
-        events.onDevices(({ devices, disabledDevices, missingDevices, defaultDeviceId }) => {
+        events.onDevices(({ devices, disabledDevices, missingDevices, defaultDeviceId, routes }) => {
           if (!this.data) return;
+          for (const route of routes) {
+            const channel = this.#channel(route.id);
+            // Lo que se esté cambiando aquí manda.
+            if (!channel || this.#slots.has(`device:${route.id}`)) continue;
+            channel.deviceId = route.deviceId;
+            channel.deviceOrder = route.deviceOrder;
+          }
           this.data.devices = devices;
           this.data.disabledDevices = disabledDevices;
           this.data.missingDevices = missingDevices;
           this.data.defaultDeviceId = defaultDeviceId;
+          this.#checkEffectsSoon();
         }),
         events.onLevels((payload) => {
           this.levels = payload;
@@ -145,13 +154,59 @@ class Mixer {
           if (!this.#slots.has(`mute:${id}`)) channel.muted = muted;
         }),
         events.onMic((mic) => {
+          const known = this.data?.mic.devices.map((d) => d.id).join();
           if (this.data) this.data.mic = this.#withPendingMic(mic);
+          if (known !== mic.devices.map((d) => d.id).join()) this.#checkEffectsSoon();
         }),
       ]);
       await this.#loadState();
+      void this.checkEffects();
     } catch (e) {
       this.loadError = String(e);
     }
+  }
+
+  // --- Salud de los efectos -----------------------------------------------------
+
+  effects = $state<EffectsHealth | null>(null);
+  effectsFixing = $state(false);
+  #effectsTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Hay algo que arreglar y el aviso no se ha descartado. */
+  get effectsNotice(): boolean {
+    const health = this.effects;
+    return health !== null && !health.dismissed && (health.outdated || health.lost.length > 0);
+  }
+
+  async checkEffects(): Promise<void> {
+    // Mientras el instalador trabaja, lo que se ve está a medias.
+    if (this.effectsFixing || this.vozInstalling || this.vozRemoving) return;
+    const health = await api.getEffectsHealth().catch(() => null);
+    if (!this.effectsFixing) this.effects = health;
+  }
+
+  /** Al conectar algo Windows tarda un momento en dejarlo todo en su sitio. */
+  #checkEffectsSoon(): void {
+    clearTimeout(this.#effectsTimer);
+    this.#effectsTimer = setTimeout(() => void this.checkEffects(), 4000);
+  }
+
+  async fixEffects(): Promise<void> {
+    if (this.effectsFixing) return;
+    this.effectsFixing = true;
+    try {
+      await api.fixEffects();
+    } catch (e) {
+      this.#fail(e);
+    } finally {
+      this.effectsFixing = false;
+      await this.checkEffects();
+    }
+  }
+
+  async dismissEffects(): Promise<void> {
+    if (this.effects) this.effects.dismissed = true;
+    await api.dismissEffects().catch((e) => this.#fail(e));
   }
 
   /** Cambia el atajo del micrófono. Lanza el error de Rust (p. ej. otra app
@@ -215,15 +270,81 @@ class Mixer {
   }
 
   /** El dispositivo guardado del canal, si sigue conectado. */
+  /** Salida por la que suena el canal ahora: la primera conectada de su
+   * prioridad (undefined si sigue al predeterminado de Windows). */
   deviceOf(channel: Channel): Device | undefined {
-    const id = channel.deviceId?.toLowerCase();
-    return id === undefined
-      ? undefined
-      : this.data?.devices.find((d) => d.id.toLowerCase() === id);
+    if (channel.deviceId === null) return undefined;
+    const active = this.data?.devices ?? [];
+    return this.rankedDevices(channel).find((d) => active.some((a) => a.id === d.id));
   }
 
+  /** La salida preferida del canal no está conectada (suena por otra). */
   isDisconnected(channel: Channel): boolean {
-    return channel.deviceId !== null && this.deviceOf(channel) === undefined;
+    const id = channel.deviceId?.toLowerCase();
+    return id !== undefined && !(this.data?.devices ?? []).some((d) => d.id.toLowerCase() === id);
+  }
+
+  /** Salidas de un canal, o micrófonos (`null`), por prioridad: conectados y
+   * recordados. Los que no se han ordenado van detrás, empezando por el
+   * predeterminado de Windows (igual que `desired_output` en Rust). */
+  rankedDevices(channel: Channel | null): Device[] {
+    const holder = channel ? this.data : this.data?.mic;
+    if (!holder) return [];
+    const order = (channel ?? this.data!.mic).deviceOrder.map((id) => id.toLowerCase());
+    const fallback = holder.defaultDeviceId?.toLowerCase();
+    const rank = (d: Device): number => {
+      const id = d.id.toLowerCase();
+      const at = order.indexOf(id);
+      return at >= 0 ? at : id === fallback ? order.length : order.length + 1;
+    };
+    return [...holder.devices, ...holder.missingDevices]
+      .map((device, i) => ({ device, i, rank: rank(device) }))
+      .sort((a, b) => a.rank - b.rank || a.i - b.i)
+      .map((x) => x.device);
+  }
+
+  /** Nueva prioridad: `visible` son los ids de la lista en su orden nuevo.
+   * Los deshabilitados no se ven, pero conservan su lugar. */
+  setDeviceOrder(channel: Channel | null, visible: string[]): void {
+    const holder = channel ? this.data : this.data?.mic;
+    if (!this.data || !holder || visible.length === 0) return;
+    const shown = new Set(visible);
+    const off = new Map(holder.disabledDevices.map((d) => [d.id.toLowerCase(), d.id]));
+    const queue = [...visible];
+    const order: string[] = [];
+    for (const id of (channel ?? this.data.mic).deviceOrder) {
+      const hidden = off.get(id.toLowerCase());
+      // Nunca el primero: ese es el que el usuario ve arriba.
+      if (hidden !== undefined && !shown.has(hidden) && order.length > 0) order.push(hidden);
+      else if (queue.length) order.push(queue.shift()!);
+    }
+    order.push(...queue);
+    if (channel) {
+      const target = this.#channel(channel.id);
+      if (!target) return;
+      target.deviceOrder = order;
+      target.deviceId = order[0];
+      this.#send(`device:${channel.id}`, () =>
+        this.#ifChannel(channel.id, () => api.setChannelOrder(channel.id, order)),
+      );
+      return;
+    }
+    const mic = this.data.mic;
+    mic.deviceOrder = order;
+    mic.defaultDeviceId =
+      this.rankedDevices(null).find((d) => mic.devices.some((a) => a.id === d.id))?.id ??
+      mic.defaultDeviceId;
+    this.#send("mic:device", async () => {
+      const next = await api.setMicOrder(order);
+      // La clave de este cambio sigue ocupada: se conserva lo optimista.
+      if (this.data) this.data.mic = this.#withPendingMic(next);
+    });
+  }
+
+  /** Elegir un dispositivo = ponerlo el primero. */
+  preferDevice(channel: Channel | null, deviceId: string): void {
+    const rest = this.rankedDevices(channel).map((d) => d.id);
+    this.setDeviceOrder(channel, [deviceId, ...rest.filter((id) => id !== deviceId)]);
   }
 
   /** La salida recordada del canal, si está desconectada. */
@@ -387,6 +508,7 @@ class Mixer {
       return false;
     } finally {
       this.vozRemoving = false;
+      this.#checkEffectsSoon();
     }
   }
 
@@ -400,18 +522,12 @@ class Mixer {
       this.#fail(e);
     } finally {
       this.vozInstalling = false;
+      this.#checkEffectsSoon();
     }
   }
 
   setMicDevice(deviceId: string): void {
-    const mic = this.data?.mic;
-    if (!mic || mic.defaultDeviceId === deviceId) return;
-    mic.defaultDeviceId = deviceId;
-    this.#send("mic:device", async () => {
-      const next = await api.setMicDevice(deviceId);
-      // La clave de este cambio sigue ocupada: se conserva lo optimista.
-      if (this.data) this.data.mic = this.#withPendingMic(next);
-    });
+    this.preferDevice(null, deviceId);
   }
 
   /** Mueve una app a un canal (o a "Sin asignar" con `null`). Devuelve
@@ -720,7 +836,10 @@ class Mixer {
     if (this.#slots.has("mic:volume")) mic.volume = current.volume;
     if (this.#slots.has("mic:mute")) mic.muted = current.muted;
     if (this.#slots.has("mic:listen")) mic.listen = current.listen;
-    if (this.#slots.has("mic:device")) mic.defaultDeviceId = current.defaultDeviceId;
+    if (this.#slots.has("mic:device")) {
+      mic.defaultDeviceId = current.defaultDeviceId;
+      mic.deviceOrder = current.deviceOrder;
+    }
     if (this.#slots.has("mic:voz") && mic.voz && current.voz) mic.voz.state = current.voz.state;
     return mic;
   }

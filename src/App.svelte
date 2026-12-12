@@ -13,6 +13,7 @@
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
+  import EffectsNotice from "./lib/EffectsNotice.svelte";
   import MicColumn from "./lib/MicColumn.svelte";
   import { api } from "./lib/api";
   import { drag } from "./lib/drag.svelte";
@@ -110,7 +111,7 @@
 {#if mixer.data}
   {@const data = mixer.data}
   <div class="app">
-    {#if data.warnings.length > 0 || data.devices.length === 0}
+    {#if data.warnings.length > 0 || data.devices.length === 0 || mixer.effectsNotice}
       <div class="warnings">
         {#if data.devices.length === 0}
           <div class="warning" role="status">
@@ -123,6 +124,7 @@
             </span>
           </div>
         {/if}
+        <EffectsNotice dismissable />
         {#each data.warnings as warning, i (i)}
           <div class="warning" role="status">
             <Icon name="warning" size={15} />

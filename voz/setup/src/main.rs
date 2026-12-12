@@ -31,10 +31,12 @@
 //! mixer-voz-setup instalar-salida <salida>
 //! mixer-voz-setup probar-salida <salida>
 //! mixer-voz-setup quitar-salida <salida>
+//! mixer-voz-setup arreglar [<voz|sonido> <nuevo> <viejo|->]…
 //! ```
 
 #![deny(unsafe_code)]
 
+mod arreglar;
 mod salida;
 mod sys;
 
@@ -133,6 +135,7 @@ fn run(args: &[String]) -> Res<()> {
         ["ajuste-salida", out, name, value] => {
             salida::set_value(&salida::output_guid(out)?, name, value)
         }
+        ["arreglar", tasks @ ..] => arreglar::run(tasks),
         ["ajuste", mic, name, value] => set_value(&endpoint_guid(mic)?, name, value),
         _ => Err(USAGE.into()),
     }
@@ -150,11 +153,19 @@ const USAGE: &str = "uso:
   mixer-voz-setup probar-salida <salida>
   mixer-voz-setup quitar-salida <salida>
   mixer-voz-setup ajuste-salida <salida> <nombre> <valor>
+  mixer-voz-setup arreglar [<voz|sonido> <nuevo> <viejo|->]… (lo usa Mixer)
 <micrófono> es el id que muestra `lista`; <salida>, el que muestra `salidas`.
 <nombre>: Activo, Graves, CorteHz, Ruido (0-100), Puerta, PuertaDb (dB bajo cero),
   Ecualizador, Eq1Db… (décimas de dB), DeEsser, Nivelar, Ganancia, Orden…
 <nombre> de salida: Activo, Ecualizador, Eq1Db…, Nivelar, NivelarCantidad,
   Potenciar, PotenciarPct (100-300), Proteccion, ProteccionDb (dB bajo el máximo)";
+
+/// ¿Está conectado el micrófono? (DEVICE_STATE_ACTIVE)
+fn is_active(guid: &str) -> bool {
+    LOCAL_MACHINE
+        .open(endpoint_path(guid))
+        .is_ok_and(|k| k.get_u32("DeviceState").ok() == Some(1))
+}
 
 /// Acepta `{0.0.1.00000000}.{guid}` o `{guid}`; devuelve `{guid}` en
 /// minúsculas (el nombre de la clave del micrófono).
@@ -466,14 +477,19 @@ fn err(e: impl std::fmt::Display) -> String {
 /// instalar una DLL nueva las viejas se borran, así que ninguno puede
 /// quedarse apuntando a una que ya no existe.
 fn register(dll: &Path) -> Res<()> {
-    EFFECTS
-        .iter()
-        .try_for_each(|(clsid, name)| register_one(dll, clsid, name))
+    register_version(dll, ids::EFFECT_VERSION)
 }
 
-fn register_one(dll: &Path, id: &str, name: &str) -> Res<()> {
+fn register_version(dll: &Path, version: u32) -> Res<()> {
+    EFFECTS
+        .iter()
+        .try_for_each(|(clsid, name)| register_one(dll, clsid, name, version))
+}
+
+fn register_one(dll: &Path, id: &str, name: &str, version: u32) -> Res<()> {
     let clsid = LOCAL_MACHINE.create(clsid_key(id)).map_err(err)?;
     clsid.set_string("", name).map_err(err)?;
+    clsid.set_u32(ids::VERSION_VALUE, version).map_err(err)?;
     let server = clsid.create("InprocServer32").map_err(err)?;
     server.set_string("", dll.to_string_lossy()).map_err(err)?;
     server.set_string("ThreadingModel", "Both").map_err(err)?;

@@ -1,6 +1,7 @@
 //! Avisos en pantalla: el del atajo del micrófono ("Micrófono silenciado" o
 //! "Micrófono activo") y el del volumen del canal que mueve el dial (número
-//! grande y el nombre del canal). Salen durante un momento, encima de todo (también de juegos
+//! grande y el nombre del canal), y el de un dispositivo que se conecta o se
+//! desconecta. Salen durante un momento, encima de todo (también de juegos
 //! en pantalla completa en ventana; los de pantalla completa exclusiva no
 //! dejan dibujar encima).
 //!
@@ -28,6 +29,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder,
 };
 
+use crate::device_notice::DeviceOsd;
 use crate::engine::VolumeOsd;
 use crate::logs;
 use crate::state::OsdPosition;
@@ -40,6 +42,10 @@ const VOLUME_SIZE: (f64, f64) = (168.0, 104.0);
 /// Separación con el borde del área de trabajo.
 const MARGIN: f64 = 16.0;
 const VISIBLE_FOR: Duration = Duration::from_millis(1300);
+/// El de dispositivos tiene más texto: ancho, alto y lo que suma cada renglón.
+const DEVICE_SIZE: (f64, f64) = (340.0, 62.0);
+const DEVICE_LINE: f64 = 20.0;
+const DEVICE_VISIBLE_FOR: Duration = Duration::from_millis(4000);
 /// Espera al cambiar de tipo de aviso, para que la interfaz lo dibuje.
 const KIND_SWITCH: Duration = Duration::from_millis(60);
 
@@ -50,6 +56,7 @@ enum Notice {
         hold: bool,
     },
     Volume(VolumeOsd),
+    Device(DeviceOsd),
 }
 
 impl Notice {
@@ -61,6 +68,18 @@ impl Notice {
         match self {
             Self::Mic { .. } => MIC_SIZE,
             Self::Volume(_) => VOLUME_SIZE,
+            Self::Device(view) => {
+                let lines = u8::from(view.sound.is_some()) + u8::from(view.mic.is_some());
+                let (width, height) = DEVICE_SIZE;
+                (width, height + DEVICE_LINE * f64::from(lines))
+            }
+        }
+    }
+
+    fn visible_for(&self) -> Duration {
+        match self {
+            Self::Device(_) => DEVICE_VISIBLE_FOR,
+            _ => VISIBLE_FOR,
         }
     }
 
@@ -75,6 +94,17 @@ impl Notice {
                 "color": view.color,
                 "volume": view.volume,
                 "muted": view.muted,
+                "light": view.light,
+                "lang": crate::i18n::code(),
+            }),
+            Self::Device(view) => json!({
+                "kind": "device",
+                "connected": view.connected,
+                "name": view.name,
+                "device": view.device,
+                "more": view.more,
+                "sound": view.sound,
+                "mic": view.mic,
                 "light": view.light,
                 "lang": crate::i18n::code(),
             }),
@@ -139,6 +169,17 @@ pub fn show_volume(app: &AppHandle, view: VolumeOsd, position: OsdPosition) {
     );
 }
 
+/// Muestra el aviso de un dispositivo conectado o desconectado.
+pub fn show_device(app: &AppHandle, view: DeviceOsd, position: OsdPosition) {
+    post(
+        app,
+        Command::Show {
+            notice: Notice::Device(view),
+            position,
+        },
+    );
+}
+
 /// Oculta el aviso ya (se soltó el atajo).
 pub fn hide(app: &AppHandle) {
     post(app, Command::Hide);
@@ -178,6 +219,7 @@ struct Worker {
 enum Kind {
     Mic,
     Volume,
+    Device,
 }
 
 impl Worker {
@@ -296,6 +338,7 @@ impl Worker {
         let kind = match notice {
             Notice::Mic { .. } => Kind::Mic,
             Notice::Volume(_) => Kind::Volume,
+            Notice::Device(_) => Kind::Device,
         };
         let visible = window.is_visible().unwrap_or(false);
         let switching = self.last_kind != Some(kind);
@@ -321,8 +364,9 @@ impl Worker {
         }
         let generation = self.generation;
         let own = self.own.clone();
+        let visible_for = notice.visible_for();
         std::thread::spawn(move || {
-            std::thread::sleep(VISIBLE_FOR);
+            std::thread::sleep(visible_for);
             let _ = own.send(Command::Expire(generation));
         });
     }

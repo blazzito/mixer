@@ -14,6 +14,7 @@
   import { curveDb, logFreqs } from "./eqmath";
   import { presetName, SOUND_PRESETS } from "./eqpresets";
   import { locale, tr } from "./i18n.svelte";
+  import CopySettings from "./CopySettings.svelte";
   import Icon from "./Icon.svelte";
   import { mixer } from "./mixer.svelte";
   import VozEq from "./VozEq.svelte";
@@ -267,6 +268,12 @@
         >
           {comparing ? tr("Sin mejora…", "Without enhancement…") : tr("Mantener para comparar", "Hold to compare")}
         </button>
+        <CopySettings
+          kind="sound"
+          deviceId={deviceId}
+          current={() => (settings ? $state.snapshot(settings) : null)}
+          onapply={(s: SoundSettings) => update(s)}
+        />
         <span class="hint">{tr("Todo lo que suena por esta salida pasa por aquí.", "Everything playing through this output goes through here.")}</span>
       </div>
 
@@ -463,6 +470,7 @@
   .bar,
   footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
     padding: 12px 18px;

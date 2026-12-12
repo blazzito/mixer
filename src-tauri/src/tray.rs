@@ -371,6 +371,11 @@ pub fn apply_settings(app: &AppHandle, next: Settings) -> Result<(), String> {
         tray.show_settings(&current);
         return Err(e);
     }
+    if next.tray_visible != current.tray_visible
+        && let Some(visible) = next.tray_visible
+    {
+        crate::tray_pin::set(visible)?;
+    }
     match tray.settings.lock() {
         Ok(mut stored) => *stored = next.clone(),
         Err(poisoned) => *poisoned.into_inner() = next.clone(),
@@ -604,22 +609,35 @@ fn with_mic_badge(icon: &Image<'_>, muted: bool) -> Image<'static> {
     let mut rgba = icon.rgba().to_vec();
     let size = width.min(height) as f32;
     let r = size * 0.27;
-    let (cx, cy) = (width as f32 - r - size * 0.016, height as f32 - r - size * 0.016);
+    let (cx, cy) = (
+        width as f32 - r - size * 0.016,
+        height as f32 - r - size * 0.016,
+    );
     let ring = r * 0.22;
     let fill = if muted { BADGE_RED } else { BADGE_GREEN };
     // El micrófono: cápsula, arco abajo y pie.
     let g = r * 0.8;
     let (w, h) = (g * 0.55, g * 0.95);
     let gy = cy + r * 0.05;
-    let capsule = ((cx, gy - h * 0.75 + w / 2.0), (cx, gy + h * 0.15 - w / 2.0), w / 2.0);
+    let capsule = (
+        (cx, gy - h * 0.75 + w / 2.0),
+        (cx, gy + h * 0.15 - w / 2.0),
+        w / 2.0,
+    );
     let arc_center = (cx, gy - h * 0.05);
     let arc_radius = g * 0.62;
     let stroke = (g * 0.14).max(1.0);
     let stem = ((cx, gy + h * 0.45), (cx, gy + h * 0.68));
-    let slash = ((cx - r * 0.62, cy - r * 0.62), (cx + r * 0.62, cy + r * 0.62));
+    let slash = (
+        (cx - r * 0.62, cy - r * 0.62),
+        (cx + r * 0.62, cy + r * 0.62),
+    );
 
     for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let p = ((i as u32 % width) as f32 + 0.5, (i as u32 / width) as f32 + 0.5);
+        let p = (
+            (i as u32 % width) as f32 + 0.5,
+            (i as u32 / width) as f32 + 0.5,
+        );
         let center = distance(p, (cx, cy));
         if center > r + ring + 1.0 {
             continue;
@@ -681,7 +699,9 @@ fn blend(pixel: &mut [u8; 4], color: [f32; 3], amount: f32) {
         let under = f32::from(*channel) * alpha;
         let mixed = target * amount + under * (1.0 - amount);
         let out_alpha = amount + alpha * (1.0 - amount);
-        *channel = (mixed / out_alpha.max(f32::EPSILON)).round().clamp(0.0, 255.0) as u8;
+        *channel = (mixed / out_alpha.max(f32::EPSILON))
+            .round()
+            .clamp(0.0, 255.0) as u8;
     }
     let out_alpha = amount + alpha * (1.0 - amount);
     pixel[3] = (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -711,7 +731,14 @@ mod tests {
             let i = ((y * 32 + x) * 4) as usize;
             badge.rgba()[i..i + 4].to_vec()
         };
-        assert_eq!(px(2, 2), vec![0, 0, 0, 0], "la esquina de arriba queda igual");
-        assert!(px(31, 20)[3] > 0 || px(25, 25)[3] > 0, "abajo a la derecha hay insignia");
+        assert_eq!(
+            px(2, 2),
+            vec![0, 0, 0, 0],
+            "la esquina de arriba queda igual"
+        );
+        assert!(
+            px(31, 20)[3] > 0 || px(25, 25)[3] > 0,
+            "abajo a la derecha hay insignia"
+        );
     }
 }

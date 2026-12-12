@@ -15,7 +15,11 @@ export interface Channel {
   name: string;
   icon: string;
   color: string;
+  /** La salida preferida (la primera de `deviceOrder`), o null si el canal
+   * sigue al predeterminado de Windows. */
   deviceId: string | null;
+  /** Prioridad de salidas: suena la primera conectada. */
+  deviceOrder: string[];
   volume: number;
   muted: boolean;
   /** false si tiene un dispositivo guardado que no está conectado. */
@@ -60,6 +64,8 @@ export interface Settings {
   osd: OsdSettings;
   /** Idioma elegido ("auto" = el de Windows). */
   language: LanguageSetting;
+  /** Icono siempre visible junto al reloj (null: aún sin activar). */
+  trayVisible: boolean | null;
 }
 
 export type LanguageSetting = "auto" | "es" | "en";
@@ -70,6 +76,8 @@ export interface OsdSettings {
   mic: boolean;
   /** Al mover con el dial el canal marcado. */
   volume: boolean;
+  /** Al conectar o desconectar un dispositivo. */
+  devices: boolean;
 }
 
 /** Notas de la versión recién instalada (texto del release de GitHub). */
@@ -162,6 +170,28 @@ export interface SoundSettings {
 }
 
 /** Una salida con su estado de "Mejorar sonido" (Configuración). */
+/** Si los efectos necesitan un arreglo. */
+export interface EffectsHealth {
+  lost: {
+    feature: "voice" | "sound";
+    /** La quitó Windows, o el dispositivo volvió con otro código. */
+    reason: "removed" | "moved";
+    id: string;
+    name: string;
+  }[];
+  /** El efecto instalado es de una versión anterior. */
+  outdated: boolean;
+  /** El usuario ya descartó este aviso. */
+  dismissed: boolean;
+}
+
+/** Otro dispositivo con el efecto, para "Copiar ajustes de…". */
+export interface EffectSource<S> {
+  id: string;
+  name: string;
+  settings: S;
+}
+
 export interface SoundOutput {
   id: string;
   name: string;
@@ -205,6 +235,8 @@ export interface VozSettings {
 /** Micrófono predeterminado de Windows (columna Micrófono). */
 export interface MicState {
   devices: Device[];
+  /** Prioridad de micrófonos (vacía si el usuario no ha ordenado). */
+  deviceOrder: string[];
   /** Micrófonos deshabilitados en Windows. */
   disabledDevices: Device[];
   /** Micrófonos que Mixer recuerda y no están conectados. */
@@ -253,6 +285,8 @@ export interface MixerState {
 }
 
 export interface DevicesPayload {
+  /** Salida preferida y prioridad de cada canal. */
+  routes: { id: string; deviceId: string | null; deviceOrder: string[] }[];
   devices: Device[];
   disabledDevices: Device[];
   missingDevices: Device[];
@@ -300,6 +334,20 @@ export type OsdNotice =
       color: string;
       volume: number;
       muted: boolean;
+      light: boolean;
+      lang?: string;
+    }
+  | {
+      kind: "device";
+      connected: boolean;
+      name: string;
+      device: DeviceKind;
+      /** Otros aparatos que cambiaron a la vez. */
+      more: number;
+      /** Nuevas salidas si el sonido cambió de sitio (vacía: ninguna). */
+      sound: string[] | null;
+      /** Micrófono nuevo si cambió (vacía: ninguno). */
+      mic: string[] | null;
       light: boolean;
       lang?: string;
     };
@@ -360,7 +408,10 @@ export const api = {
   windowReady: () => invoke("window_ready"),
   // Micrófono (siempre el predeterminado de Windows).
   /** Lo hace el predeterminado de Windows; devuelve el estado nuevo. */
-  setMicDevice: (deviceId: string) => invoke<MicState>("set_mic_device", { deviceId }),
+  /** Prioridad de micrófonos: el primero conectado es el de Windows. */
+  setMicOrder: (order: string[]) => invoke<MicState>("set_mic_order", { order }),
+  /** Prioridad de salidas de un canal: suena la primera conectada. */
+  setChannelOrder: (id: string, order: string[]) => invoke("set_channel_order", { id, order }),
   /** Olvida un dispositivo desconectado que Mixer recordaba. */
   forgetDevice: (deviceId: string) => invoke("forget_device", { deviceId }),
   /** Habilita o deshabilita en Windows una salida o un micrófono. */
@@ -387,6 +438,12 @@ export const api = {
   getSoundSettings: (deviceId: string) => invoke<SoundSettings>("get_sound_settings", { deviceId }),
   setSoundSettings: (deviceId: string, settings: SoundSettings) =>
     invoke("set_sound_settings", { deviceId, settings }),
+  getEffectsHealth: () => invoke<EffectsHealth>("get_effects_health"),
+  /** Arregla todos los efectos (pide permiso de administrador una vez). */
+  fixEffects: () => invoke("fix_effects"),
+  dismissEffects: () => invoke("dismiss_effects"),
+  getEffectSources: <S>(feature: "voice" | "sound", deviceId: string) =>
+    invoke<EffectSource<S>[]>("get_effect_sources", { feature, deviceId }),
   installSound: (deviceId: string) => invoke("install_sound", { deviceId }),
   removeSound: (deviceId: string) => invoke("remove_sound", { deviceId }),
   saveSoundPreset: (name: string, bands: VozBand[]) =>

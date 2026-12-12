@@ -5,6 +5,27 @@ Mixer shows the new version's section in its language when it opens after
 an update, and `scripts/release.ps1` publishes both as the release notes.
 Versions before 0.7.0 only have Spanish notes.
 
+## 0.9.0
+
+- Device priority: sort each channel's outputs (and the microphones) by
+  dragging the bars in the list. The first connected one plays; if it's
+  disconnected, the next one takes over, and it goes back when you
+  reconnect it. Clicking a device puts it first.
+- If Windows registers your headphones or microphone again with another
+  code (after an update or on another USB port), Mixer recognizes them
+  and keeps their channels and their place in the list.
+- On-screen notice when a device is connected or disconnected, saying
+  where the sound goes. Turn it off in Settings > Notices.
+- Repair the effects: if Windows removes Enhance voice or Enhance sound
+  from a device, Mixer tells you and puts them back with the same
+  settings. The same goes for updating them when there's a new version,
+  all with a single administrator permission.
+- Copy settings from… in Enhance voice and Enhance sound, to use another
+  device's settings.
+- Mixer's icon always stays visible next to the clock. Change it in
+  Settings > General.
+- Fixed: choosing a disconnected device for a channel gave an error.
+
 ## 0.8.0
 
 - Mixer in English: choose the language in Settings > General

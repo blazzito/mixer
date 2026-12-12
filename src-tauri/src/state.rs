@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::appkind::AppKind;
-use crate::{tr, trf};
 use crate::audio::devices::DeviceInfo;
 use crate::voz::{BandView, MAX_PRESET_NAME, MAX_PRESETS, VozPreset};
+use crate::{tr, trf};
 
 pub const CONFIG_VERSION: u32 = 1;
 /// Versión de Mixer (la de Cargo.toml, igual que tauri.conf.json y package.json).
@@ -30,6 +30,11 @@ const MAX_DEVICE_ID_LEN: usize = 128;
 /// Dispositivos recordados de cada tipo (salidas y micrófonos).
 pub const MAX_KNOWN_DEVICES: usize = 32;
 const MAX_DEVICE_NAME: usize = 256;
+const MAX_HARDWARE_PATH: usize = 256;
+/// Dispositivos en un orden de prioridad (conectados, recordados y apagados).
+const MAX_DEVICE_ORDER: usize = 64;
+/// Códigos viejos de dispositivos que Mixer reconoció con uno nuevo.
+const MAX_REPLACED: usize = 64;
 /// Apps que el usuario dejó en "Sin asignar" a propósito (no se asignan solas).
 const MAX_MANUAL_UNASSIGNED: usize = 500;
 
@@ -102,6 +107,17 @@ pub struct Config {
     /// Lo mismo con los micrófonos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_inputs: Vec<DeviceInfo>,
+    /// Prioridad de micrófonos: el primero conectado es el predeterminado de
+    /// Windows. Vacía hasta que el usuario elige u ordena en Mixer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_order: Vec<String>,
+    /// Código viejo -> nuevo de los aparatos a los que Windows les cambió el
+    /// suyo (para pasar también sus mejoras).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replaced_devices: BTreeMap<String, String>,
+    /// Problemas de los efectos cuyo aviso se descartó (ver `effects.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects_dismissed: Vec<String>,
     /// Apps que el usuario devolvió a "Sin asignar": no se asignan solas.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub manual_unassigned: BTreeSet<String>,
@@ -213,8 +229,13 @@ pub struct Channel {
     pub name: String,
     pub icon: String,
     pub color: String,
-    /// `None` = predeterminado de Windows.
+    /// `None` = predeterminado de Windows. Si no, el primero de
+    /// `device_order`: el que el usuario prefiere.
     pub device_id: Option<String>,
+    /// Prioridad de salidas: suena la primera que esté conectada. Se guarda
+    /// aunque el canal siga al predeterminado de Windows.
+    #[serde(default)]
+    pub device_order: Vec<String>,
     pub volume: f32,
     pub muted: bool,
     /// Tipos de app que este canal recibe solo cuando suenan por primera
@@ -233,6 +254,9 @@ pub struct Settings {
     pub osd: OsdSettings,
     /// Idioma: automático (el de Windows), español o inglés.
     pub language: crate::i18n::Language,
+    /// Icono siempre visible junto al reloj (ver `tray_pin`). `None`: Mixer
+    /// aún no lo ha activado por primera vez.
+    pub tray_visible: Option<bool>,
 }
 
 /// Avisos en pantalla: dónde salen y cuáles.
@@ -244,6 +268,8 @@ pub struct OsdSettings {
     pub mic: bool,
     /// Al mover con el dial el canal marcado.
     pub volume: bool,
+    /// Al conectar o desconectar un dispositivo.
+    pub devices: bool,
 }
 
 impl OsdSettings {
@@ -257,6 +283,7 @@ impl OsdSettings {
             position: OsdPosition::BottomRight,
             mic: false,
             volume: false,
+            devices: false,
         }
     }
 }
@@ -267,6 +294,7 @@ impl Default for OsdSettings {
             position: OsdPosition::BottomRight,
             mic: true,
             volume: true,
+            devices: true,
         }
     }
 }
@@ -282,6 +310,7 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub osd: Option<OsdSettings>,
     pub language: Option<crate::i18n::Language>,
+    pub tray_visible: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -294,6 +323,7 @@ impl SettingsPatch {
             theme: self.theme.unwrap_or(current.theme),
             osd: self.osd.map_or(current.osd, OsdSettings::normalized),
             language: self.language.unwrap_or(current.language),
+            tray_visible: self.tray_visible.or(current.tray_visible),
         }
     }
 }
@@ -314,6 +344,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             osd: OsdSettings::default(),
             language: crate::i18n::Language::Auto,
+            tray_visible: None,
         }
     }
 }
@@ -326,6 +357,7 @@ impl Default for Config {
             icon: icon.into(),
             color: color.into(),
             device_id: None,
+            device_order: Vec::new(),
             volume,
             muted: false,
             auto_kinds: default_kinds(id),
@@ -350,6 +382,9 @@ impl Default for Config {
             sound_presets: Vec::new(),
             known_outputs: Vec::new(),
             known_inputs: Vec::new(),
+            input_order: Vec::new(),
+            replaced_devices: BTreeMap::new(),
+            effects_dismissed: Vec::new(),
             manual_unassigned: BTreeSet::new(),
             auto_kinds_seeded: true,
         }
@@ -415,7 +450,10 @@ impl fmt::Display for ConfigError {
         // En el idioma en uso: estos mensajes llegan a la ventana.
         let text = match self {
             Self::InvalidVolume => {
-                trf!("El volumen debe estar entre 0 y 1.", "The volume must be between 0 and 1.")
+                trf!(
+                    "El volumen debe estar entre 0 y 1.",
+                    "The volume must be between 0 and 1."
+                )
             }
             Self::UnknownChannel(id) => {
                 let id = short(id);
@@ -434,7 +472,10 @@ impl fmt::Display for ConfigError {
                 "Como máximo puede haber {MAX_CHANNELS} canales.",
                 "There can be at most {MAX_CHANNELS} channels."
             ),
-            Self::InvalidExe => trf!("Nombre de ejecutable no válido.", "Invalid executable name."),
+            Self::InvalidExe => trf!(
+                "Nombre de ejecutable no válido.",
+                "Invalid executable name."
+            ),
             Self::UnknownApp(exe) => {
                 let exe = short(exe);
                 trf!(
@@ -444,7 +485,10 @@ impl fmt::Display for ConfigError {
             }
             Self::UnknownDevice(id) => {
                 let id = short(id);
-                trf!("El dispositivo {id:?} no está conectado.", "The device {id:?} isn't connected.")
+                trf!(
+                    "El dispositivo {id:?} no está conectado.",
+                    "The device {id:?} isn't connected."
+                )
             }
             Self::InvalidHotkey => trf!(
                 "Esa tecla no sirve como atajo.",
@@ -467,7 +511,10 @@ impl fmt::Display for ConfigError {
                 "The new order doesn't contain exactly the current channels."
             ),
             Self::InvalidFile(why) => {
-                trf!("Configuración no válida: {why}", "Invalid configuration: {why}")
+                trf!(
+                    "Configuración no válida: {why}",
+                    "Invalid configuration: {why}"
+                )
             }
             Self::Audio(why) => (*why).to_string(),
         };
@@ -556,7 +603,11 @@ fn check_channel_id(id: &str) -> bool {
 /// Formato de id de endpoint de Windows: `{0.0.0.00000000}.{guid}`.
 /// Guarda un preajuste propio en `list`; con el nombre de uno que ya existe
 /// (sin mirar mayúsculas), lo reemplaza.
-fn save_preset(list: &mut Vec<VozPreset>, name: &str, bands: &[BandView]) -> Result<(), ConfigError> {
+fn save_preset(
+    list: &mut Vec<VozPreset>,
+    name: &str,
+    bands: &[BandView],
+) -> Result<(), ConfigError> {
     let name = check_preset_name(name)?;
     let bands = crate::voz::clean_bands(bands).ok_or(ConfigError::InvalidBands)?;
     let key = name.to_lowercase();
@@ -580,6 +631,109 @@ fn is_valid_device_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+fn is_valid_hardware(path: &str) -> bool {
+    !path.is_empty()
+        && path.chars().count() <= MAX_HARDWARE_PATH
+        && !path.chars().any(char::is_control)
+}
+
+/// Un orden de dispositivos que llega de fuera: ids con buena forma, sin
+/// repetir y acotado.
+fn check_device_order(order: &[String]) -> Result<Vec<String>, ConfigError> {
+    let mut clean: Vec<String> = Vec::with_capacity(order.len().min(MAX_DEVICE_ORDER));
+    for id in order {
+        if !is_plausible_device_id(id) {
+            return Err(ConfigError::UnknownDevice(id.clone()));
+        }
+        if clean.len() < MAX_DEVICE_ORDER && !clean.iter().any(|c| c.eq_ignore_ascii_case(id)) {
+            clean.push(id.clone());
+        }
+    }
+    Ok(clean)
+}
+
+/// `new` ocupa el sitio de `old`; si ya estaba, queda en el mejor de los dos.
+fn replace_in_order(order: &mut Vec<String>, old: &str, new: &str) {
+    let Some(at) = order.iter().position(|o| o.eq_ignore_ascii_case(old)) else {
+        return;
+    };
+    order[at] = new.to_owned();
+    let mut seen = false;
+    order.retain(|o| {
+        let same = o.eq_ignore_ascii_case(new);
+        let keep = !same || !seen;
+        seen |= same;
+        keep
+    });
+}
+
+/// Nombre sin el "2- " que Windows añade a un segundo registro del mismo
+/// modelo: "Micrófono (2- USB Audio)" -> "micrófono (usb audio)".
+fn plain_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let Some((before, rest)) = lower.split_once('(') else {
+        return lower;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    match rest[digits..].strip_prefix("- ") {
+        Some(plain) if digits > 0 => format!("{before}({plain}"),
+        _ => lower,
+    }
+}
+
+/// Modelo del aparato: su ruta sin la última parte, que es la del puerto o
+/// el número de serie.
+fn hardware_model(path: &str) -> &str {
+    path.rsplit_once('\\').map_or(path, |(model, _)| model)
+}
+
+/// Recordados que ya no existen pero son el mismo aparato que uno conectado
+/// (pares viejo, nuevo). Mismo nombre y tipo, y además:
+/// - la misma ruta física (Windows volvió a crear el dispositivo), o
+/// - el mismo modelo, si el conectado acaba de aparecer (otro puerto), o
+/// - recordado de antes de la 0.9, sin ruta física.
+///
+/// Con dos conectados que podrían ser él no se decide nada.
+fn moved_devices(
+    known: &[DeviceInfo],
+    active: &[DeviceInfo],
+    present: &[&DeviceInfo],
+) -> Vec<(String, String)> {
+    let same_id = |a: &DeviceInfo, b: &DeviceInfo| a.id.eq_ignore_ascii_case(&b.id);
+    let mut pairs = Vec::new();
+    for old in known {
+        if present.iter().any(|p| same_id(p, old)) {
+            continue;
+        }
+        let alike: Vec<&DeviceInfo> = active
+            .iter()
+            .filter(|new| new.kind == old.kind && plain_name(&new.name) == plain_name(&old.name))
+            .filter(|new| is_plausible_device_id(&new.id))
+            .collect();
+        let exact: Vec<&&DeviceInfo> = alike
+            .iter()
+            .filter(|new| old.hardware.is_some() && new.hardware == old.hardware)
+            .collect();
+        let found = if let [only] = exact.as_slice() {
+            Some(**only)
+        } else if let [only] = alike.as_slice() {
+            let fresh = !known.iter().any(|k| same_id(k, only));
+            let fits = match (&old.hardware, &only.hardware) {
+                (None, _) => true,
+                (Some(a), Some(b)) => fresh && hardware_model(a) == hardware_model(b),
+                (Some(_), None) => false,
+            };
+            fits.then_some(*only)
+        } else {
+            None
+        };
+        if let Some(new) = found {
+            pairs.push((old.id.clone(), new.id.clone()));
+        }
+    }
+    pairs
+}
+
 /// Pone al día la lista recordada con los dispositivos activos (nombre y
 /// tipo actuales). Si pasa del máximo, se olvidan primero los desconectados
 /// más antiguos. Devuelve si cambió algo.
@@ -589,17 +743,19 @@ fn remember(known: &mut Vec<DeviceInfo>, active: &[DeviceInfo]) -> bool {
         if !is_plausible_device_id(&device.id) || !is_valid_device_name(&device.name) {
             continue;
         }
+        let mut device = device.clone();
+        device.hardware = device.hardware.filter(|h| is_valid_hardware(h));
         match known
             .iter_mut()
             .find(|k| k.id.eq_ignore_ascii_case(&device.id))
         {
-            Some(k) if k == device => {}
+            Some(k) if *k == device => {}
             Some(k) => {
-                *k = device.clone();
+                *k = device;
                 changed = true;
             }
             None => {
-                known.push(device.clone());
+                known.push(device);
                 changed = true;
             }
         }
@@ -666,6 +822,18 @@ impl Config {
         }
         self.mic_hotkey = hotkey;
         Ok(())
+    }
+
+    /// El usuario descartó el aviso de los problemas `signatures`. Se suman
+    /// a los de antes (pueden ser de un dispositivo que ahora no está
+    /// conectado); al arreglar se olvidan todos.
+    pub fn dismiss_effects(&mut self, signatures: Vec<String>) {
+        for s in signatures {
+            self.effects_dismissed.retain(|d| *d != s);
+            self.effects_dismissed.push(s);
+        }
+        let extra = self.effects_dismissed.len().saturating_sub(MAX_REPLACED);
+        self.effects_dismissed.drain(..extra);
     }
 
     /// Pasa la posición del aviso de la 0.3.0 (dentro del atajo) a la opción
@@ -748,8 +916,97 @@ impl Config {
         {
             return Err(ConfigError::UnknownDevice(d.clone()));
         }
-        self.channel_mut(id)?.device_id = device_id;
+        let channel = self.channel_mut(id)?;
+        if let Some(d) = &device_id {
+            channel.device_order.retain(|o| !o.eq_ignore_ascii_case(d));
+            channel.device_order.insert(0, d.clone());
+            channel.device_order.truncate(MAX_DEVICE_ORDER);
+        }
+        channel.device_id = device_id;
         Ok(())
+    }
+
+    /// Prioridad de salidas del canal: la primera pasa a ser la elegida.
+    pub fn set_channel_order(&mut self, id: &str, order: &[String]) -> Result<(), ConfigError> {
+        let order = check_device_order(order)?;
+        let channel = self.channel_mut(id)?;
+        channel.device_id = order.first().cloned();
+        channel.device_order = order;
+        Ok(())
+    }
+
+    /// Prioridad de micrófonos.
+    pub fn set_input_order(&mut self, order: &[String]) -> Result<(), ConfigError> {
+        self.input_order = check_device_order(order)?;
+        Ok(())
+    }
+
+    /// Los aparatos conectados que Windows presenta con un código nuevo
+    /// (tras actualizarse, o en otro puerto USB) toman el sitio del viejo:
+    /// en los canales, en el orden y en lo recordado. Solo si no hay duda.
+    /// `present` son los conectados y deshabilitados; hay que llamarla antes
+    /// de [`Config::remember_outputs`] o `remember_inputs`. Devuelve los
+    /// pares (viejo, nuevo).
+    pub fn adopt_outputs(
+        &mut self,
+        active: &[DeviceInfo],
+        present: &[&DeviceInfo],
+    ) -> Vec<(String, String)> {
+        let pairs = moved_devices(&self.known_outputs, active, present);
+        for (old, new) in &pairs {
+            for channel in &mut self.channels {
+                if channel
+                    .device_id
+                    .as_ref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(old))
+                {
+                    channel.device_id = Some(new.clone());
+                }
+                replace_in_order(&mut channel.device_order, old, new);
+                // El elegido es siempre el primero.
+                if let Some(d) = &channel.device_id
+                    && channel.device_order.first() != Some(d)
+                {
+                    let d = d.clone();
+                    channel.device_order.retain(|o| !o.eq_ignore_ascii_case(&d));
+                    channel.device_order.insert(0, d);
+                }
+            }
+            self.known_outputs
+                .retain(|k| !k.id.eq_ignore_ascii_case(old));
+            self.note_replaced(old, new);
+        }
+        pairs
+    }
+
+    /// Lo mismo con los micrófonos.
+    pub fn adopt_inputs(
+        &mut self,
+        active: &[DeviceInfo],
+        present: &[&DeviceInfo],
+    ) -> Vec<(String, String)> {
+        let pairs = moved_devices(&self.known_inputs, active, present);
+        for (old, new) in &pairs {
+            replace_in_order(&mut self.input_order, old, new);
+            self.known_inputs
+                .retain(|k| !k.id.eq_ignore_ascii_case(old));
+            self.note_replaced(old, new);
+        }
+        pairs
+    }
+
+    fn note_replaced(&mut self, old: &str, new: &str) {
+        let (old, new) = (old.to_ascii_lowercase(), new.to_ascii_lowercase());
+        for target in self.replaced_devices.values_mut() {
+            if *target == old {
+                target.clone_from(&new);
+            }
+        }
+        self.replaced_devices.remove(&new);
+        self.replaced_devices.insert(old, new);
+        while self.replaced_devices.len() > MAX_REPLACED {
+            self.replaced_devices.pop_first();
+        }
     }
 
     /// Asigna `exe` al canal o lo libera (`None`). Devuelve el canal anterior.
@@ -786,6 +1043,7 @@ impl Config {
             icon: check_icon(icon)?,
             color: check_color(color)?,
             device_id: None,
+            device_order: Vec::new(),
             volume: 1.0,
             muted: false,
             auto_kinds: Vec::new(),
@@ -972,9 +1230,25 @@ impl Config {
     /// Olvida un dispositivo recordado. Devuelve si estaba.
     pub fn forget_device(&mut self, id: &str) -> bool {
         let before = self.known_outputs.len() + self.known_inputs.len();
-        self.known_outputs.retain(|d| !d.id.eq_ignore_ascii_case(id));
+        self.known_outputs
+            .retain(|d| !d.id.eq_ignore_ascii_case(id));
         self.known_inputs.retain(|d| !d.id.eq_ignore_ascii_case(id));
-        self.known_outputs.len() + self.known_inputs.len() != before
+        let known = self.known_outputs.len() + self.known_inputs.len() != before;
+        if known {
+            self.input_order.retain(|o| !o.eq_ignore_ascii_case(id));
+            for channel in &mut self.channels {
+                channel.device_order.retain(|o| !o.eq_ignore_ascii_case(id));
+                // Era el elegido: pasa al siguiente (o al de Windows).
+                if channel
+                    .device_id
+                    .as_ref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(id))
+                {
+                    channel.device_id = channel.device_order.first().cloned();
+                }
+            }
+        }
+        known
     }
 
     /// Comprueba un archivo leído de disco. Si algo no cuadra, se descarta
@@ -1003,6 +1277,25 @@ impl Config {
             {
                 return Err(invalid("id de dispositivo no válido"));
             }
+            if check_device_order(&c.device_order).as_deref() != Ok(c.device_order.as_slice()) {
+                return Err(invalid("orden de salidas no válido"));
+            }
+        }
+        if check_device_order(&self.input_order).as_deref() != Ok(self.input_order.as_slice()) {
+            return Err(invalid("orden de micrófonos no válido"));
+        }
+        if self.replaced_devices.len() > MAX_REPLACED
+            || self
+                .replaced_devices
+                .iter()
+                .any(|(a, b)| !is_plausible_device_id(a) || !is_plausible_device_id(b))
+        {
+            return Err(invalid("dispositivos reemplazados no válidos"));
+        }
+        if self.effects_dismissed.len() > MAX_REPLACED
+            || self.effects_dismissed.iter().any(|s| s.len() > 256)
+        {
+            return Err(invalid("avisos descartados no válidos"));
         }
         for presets in [&self.voz_presets, &self.sound_presets] {
             if presets.len() > MAX_PRESETS {
@@ -1035,7 +1328,10 @@ impl Config {
                 return Err(invalid("demasiados dispositivos recordados"));
             }
             for (i, d) in known.iter().enumerate() {
-                if !is_plausible_device_id(&d.id) || !is_valid_device_name(&d.name) {
+                if !is_plausible_device_id(&d.id)
+                    || !is_valid_device_name(&d.name)
+                    || d.hardware.as_deref().is_some_and(|h| !is_valid_hardware(h))
+                {
                     return Err(invalid("dispositivo recordado no válido"));
                 }
                 if known[..i].iter().any(|o| o.id.eq_ignore_ascii_case(&d.id)) {
@@ -1269,7 +1565,10 @@ mod tests {
         };
         c.update_channel("chat", patch).unwrap();
         assert_eq!(c.auto_channel(AppKind::Browser), Some("chat"));
-        assert_eq!(c.channel("chat").unwrap().auto_kinds, [AppKind::Chat, AppKind::Browser]);
+        assert_eq!(
+            c.channel("chat").unwrap().auto_kinds,
+            [AppKind::Chat, AppKind::Browser]
+        );
         assert_eq!(c.channel("media").unwrap().auto_kinds, [AppKind::Media]);
         assert!(c.validate().is_ok());
         // Un tipo en dos canales es un archivo no válido.
@@ -1300,13 +1599,118 @@ mod tests {
         assert!(!c.manual_unassigned.contains("chrome.exe"));
     }
 
-
     fn device(id: &str, name: &str) -> DeviceInfo {
         DeviceInfo {
             id: id.to_owned(),
             name: name.to_owned(),
             kind: crate::audio::devices::DeviceKind::Headphones,
+            hardware: None,
         }
+    }
+
+    fn usb(id: &str, name: &str, port: &str) -> DeviceInfo {
+        DeviceInfo {
+            hardware: Some(format!("USB\\VID_0B05&PID_1B84&MI_00\\{port}")),
+            ..device(id, name)
+        }
+    }
+
+    const OLD: &str = "{0.0.0.00000000}.{a1}";
+    const NEW: &str = "{0.0.0.00000000}.{b2}";
+    const OTHER: &str = "{0.0.0.00000000}.{c3}";
+
+    #[test]
+    fn reconoce_el_aparato_con_codigo_nuevo() {
+        let mut c = Config::default();
+        c.remember_outputs(&[
+            usb(OLD, "Auriculares (ROG)", "9&1"),
+            device(OTHER, "Monitor"),
+        ]);
+        c.set_channel_order("chat", &[OLD.into(), OTHER.into()])
+            .unwrap();
+        c.set_channel_order("media", &[OTHER.into(), OLD.into()])
+            .unwrap();
+        // Windows se actualizó: misma ruta física, otro código.
+        let now = [
+            usb(NEW, "Auriculares (ROG)", "9&1"),
+            device(OTHER, "Monitor"),
+        ];
+        let present: Vec<&DeviceInfo> = now.iter().collect();
+        assert_eq!(c.adopt_outputs(&now, &present), [(OLD.into(), NEW.into())]);
+        assert_eq!(c.channel("chat").unwrap().device_id.as_deref(), Some(NEW));
+        assert_eq!(c.channel("chat").unwrap().device_order, [NEW, OTHER]);
+        assert_eq!(c.channel("media").unwrap().device_order, [OTHER, NEW]);
+        c.remember_outputs(&now);
+        assert_eq!(c.known_outputs.len(), 2, "el viejo ya no sale desconectado");
+        assert_eq!(c.replaced_devices.get(OLD).map(String::as_str), Some(NEW));
+        assert!(c.adopt_outputs(&now, &present).is_empty());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn reconoce_otro_puerto_pero_no_un_gemelo() {
+        let old = usb(OLD, "Auriculares (ROG)", "9&1");
+        let moved = usb(NEW, "Auriculares (2- ROG)", "7&5");
+        // Otro puerto: acaba de aparecer.
+        let mut c = Config::default();
+        c.remember_outputs(std::slice::from_ref(&old));
+        assert_eq!(
+            c.adopt_outputs(std::slice::from_ref(&moved), &[&moved])
+                .len(),
+            1
+        );
+        // Dos iguales a la vez y se quita uno: son dos aparatos.
+        let mut c = Config::default();
+        c.remember_outputs(&[old.clone(), moved.clone()]);
+        assert!(
+            c.adopt_outputs(std::slice::from_ref(&moved), &[&moved])
+                .is_empty()
+        );
+        // Dos conectados que podrían ser él: no se decide.
+        let twin = usb(OTHER, "Auriculares (ROG)", "7&6");
+        let mut c = Config::default();
+        c.remember_outputs(&[old]);
+        let now = [moved, twin];
+        assert!(c.adopt_outputs(&now, &[&now[0], &now[1]]).is_empty());
+    }
+
+    #[test]
+    fn reconoce_los_recordados_antes_de_la_0_9() {
+        let mut c = Config::default();
+        c.remember_inputs(&[device(OLD, "Micrófono (SC3)")]);
+        c.set_input_order(&[OLD.into()]).unwrap();
+        let now = [usb(NEW, "Micrófono (SC3)", "9&1")];
+        c.remember_inputs(&now);
+        assert_eq!(c.adopt_inputs(&now, &[&now[0]]).len(), 1);
+        assert_eq!(c.input_order, [NEW]);
+        // Deshabilitado no es desaparecido.
+        let mut c = Config::default();
+        let off = device(OLD, "Micrófono (SC3)");
+        c.remember_inputs(std::slice::from_ref(&off));
+        assert!(c.adopt_inputs(&now, &[&now[0], &off]).is_empty());
+    }
+
+    #[test]
+    fn el_orden_se_limpia_y_el_elegido_va_primero() {
+        let mut c = Config::default();
+        c.set_channel_order("chat", &[OLD.into(), NEW.into(), OLD.to_uppercase()])
+            .unwrap();
+        assert_eq!(c.channel("chat").unwrap().device_order, [OLD, NEW]);
+        c.set_channel_device("chat", Some(NEW.into())).unwrap();
+        assert_eq!(c.channel("chat").unwrap().device_order, [NEW, OLD]);
+        c.set_channel_device("chat", None).unwrap();
+        assert_eq!(
+            c.channel("chat").unwrap().device_order,
+            [NEW, OLD],
+            "se conserva"
+        );
+        assert!(c.set_channel_order("chat", &["no vale".into()]).is_err());
+        // Olvidar el elegido deja al siguiente.
+        c.set_channel_device("chat", Some(NEW.into())).unwrap();
+        c.remember_outputs(&[device(NEW, "Auriculares")]);
+        assert!(c.forget_device(NEW));
+        assert_eq!(c.channel("chat").unwrap().device_id.as_deref(), Some(OLD));
+        assert!(c.validate().is_ok());
     }
 
     #[test]
@@ -1315,7 +1719,10 @@ mod tests {
         let a = device("{0.0.0.00000000}.{a}", "Auriculares");
         let b = device("{0.0.0.00000000}.{b}", "Altavoces");
         assert!(c.remember_outputs(&[a.clone(), b.clone()]));
-        assert!(!c.remember_outputs(std::slice::from_ref(&a)), "desconectar no olvida");
+        assert!(
+            !c.remember_outputs(std::slice::from_ref(&a)),
+            "desconectar no olvida"
+        );
         assert_eq!(c.known_outputs.len(), 2);
         // Cambio de nombre: se pone al día, sin repetir.
         let renamed = device("{0.0.0.00000000}.{A}", "Auriculares nuevos");
@@ -1340,7 +1747,10 @@ mod tests {
         assert!(c.remember_inputs(std::slice::from_ref(&nuevo)));
         assert_eq!(c.known_inputs.len(), MAX_KNOWN_DEVICES);
         assert!(c.known_inputs.contains(&nuevo));
-        assert!(!c.known_inputs.iter().any(|d| d.id.ends_with("{0}")), "se va el más viejo");
+        assert!(
+            !c.known_inputs.iter().any(|d| d.id.ends_with("{0}")),
+            "se va el más viejo"
+        );
         assert!(c.validate().is_ok());
     }
 
@@ -1873,16 +2283,25 @@ mod tests {
         assert_eq!(c.voz_presets.len(), 1);
         assert_eq!(c.voz_presets[0].name, "MI VOZ");
         // Malos: sin nombre, nombre largo, bandas de menos.
-        assert_eq!(c.save_voz_preset(" ", &bands), Err(ConfigError::InvalidPresetName));
+        assert_eq!(
+            c.save_voz_preset(" ", &bands),
+            Err(ConfigError::InvalidPresetName)
+        );
         assert_eq!(
             c.save_voz_preset(&"x".repeat(25), &bands),
             Err(ConfigError::InvalidPresetName)
         );
-        assert_eq!(c.save_voz_preset("Corto", &bands[..3]), Err(ConfigError::InvalidBands));
+        assert_eq!(
+            c.save_voz_preset("Corto", &bands[..3]),
+            Err(ConfigError::InvalidBands)
+        );
         for i in 1..MAX_PRESETS {
             c.save_voz_preset(&format!("P{i}"), &bands).unwrap();
         }
-        assert_eq!(c.save_voz_preset("Uno más", &bands), Err(ConfigError::TooManyPresets));
+        assert_eq!(
+            c.save_voz_preset("Uno más", &bands),
+            Err(ConfigError::TooManyPresets)
+        );
         c.delete_voz_preset("P1");
         assert_eq!(c.voz_presets.len(), MAX_PRESETS - 1);
         // En disco, uno tocado a mano hace la config inválida.

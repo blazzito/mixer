@@ -18,6 +18,14 @@ pub fn output_key(id: &str) -> Option<String> {
     Some(format!(r"{OUTPUTS_KEY}\{}", mic_guid(id)?))
 }
 
+/// Versión del efecto: se sube cuando cambia lo que hace la DLL, y entonces
+/// Mixer ofrece actualizar la instalada (ver `tests/version_del_efecto.rs`).
+/// La 1 es la de Mixer 0.7.0, la primera con Mejorar sonido.
+pub const EFFECT_VERSION: u32 = 1;
+/// DWORD en la clave CLSID de cada efecto: la versión instalada. Falta en lo
+/// instalado antes de Mixer 0.9.
+pub const VERSION_VALUE: &str = "Version";
+
 /// IID de IAudioProcessingObject, que Windows exige en el registro del efecto.
 pub const APO_INTERFACE: &str = "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}";
 

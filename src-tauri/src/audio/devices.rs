@@ -1,17 +1,17 @@
 //! Dispositivos de salida y de entrada (IMMDeviceEnumerator).
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
-    MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, eCapture, eCommunications, eConsole,
-    eRender,
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, EDataFlow, ERole, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor,
+    eCapture, eCommunications, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PropVariantToStringAlloc, PropVariantToUInt32,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING};
 
 use std::marker::PhantomData;
 
@@ -32,7 +32,20 @@ pub struct DeviceInfo {
     pub name: String,
     /// Tipo de salida (para el ícono de la interfaz).
     pub kind: DeviceKind,
+    /// El aparato físico, p. ej. `USB\VID_0B05&PID_1B84&MI_00\9&203F…`. El id
+    /// del endpoint cambia si Windows lo vuelve a crear (al actualizarse, o
+    /// en otro puerto si el aparato no tiene número de serie): con esto se
+    /// reconoce que es el mismo. `None` si Windows no lo dice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<String>,
 }
+
+/// Ruta del aparato que hay detrás del endpoint (`{1}.USB\VID…`). No está en
+/// los encabezados de Windows; si falta, solo se pierde el reconocerlo.
+const PKEY_HARDWARE_PATH: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb3f8fa53_0004_438e_9003_51a46e139bfc),
+    pid: 2,
+};
 
 /// Tipo de dispositivo según el "form factor" que Windows guarda del endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -159,6 +172,7 @@ impl<'com> DeviceEnumerator<'com> {
                 Ok(DeviceInfo {
                     name: friendly_name(&device).unwrap_or_else(|_| id.clone()),
                     kind: form_factor(&device).map_or(DeviceKind::Other, kind),
+                    hardware: hardware_path(&device),
                     id,
                 })
             })
@@ -215,8 +229,8 @@ impl<'com> DeviceEnumerator<'com> {
         state: DEVICE_STATE,
     ) -> AudioResult<Vec<(String, IMMDevice)>> {
         // SAFETY: `inner` es válido; el flujo y el estado son valores documentados.
-        let collection = unsafe { self.inner.EnumAudioEndpoints(flow, state) }
-            .ctx("EnumAudioEndpoints")?;
+        let collection =
+            unsafe { self.inner.EnumAudioEndpoints(flow, state) }.ctx("EnumAudioEndpoints")?;
         // SAFETY: `collection` es un IMMDeviceCollection válido.
         let count = unsafe { collection.GetCount() }.ctx("IMMDeviceCollection::GetCount")?;
 
@@ -273,12 +287,22 @@ fn form_factor(device: &IMMDevice) -> AudioResult<u32> {
 }
 
 fn friendly_name(device: &IMMDevice) -> AudioResult<String> {
+    text_property(device, &PKEY_Device_FriendlyName)
+}
+
+/// `{1}.USB\VID_…` sin el prefijo y en mayúsculas.
+fn hardware_path(device: &IMMDevice) -> Option<String> {
+    let raw = text_property(device, &PKEY_HARDWARE_PATH).ok()?;
+    let path = raw.split_once('.').map_or(raw.as_str(), |(_, rest)| rest);
+    (!path.is_empty()).then(|| path.to_uppercase())
+}
+
+fn text_property(device: &IMMDevice, key: &PROPERTYKEY) -> AudioResult<String> {
     // SAFETY: `device` es válido; STGM_READ es acceso de solo lectura.
     let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ctx("OpenPropertyStore")?;
-    // SAFETY: `store` es válido y la clave es una constante de Windows.
+    // SAFETY: `store` es válido y `key` vive durante la llamada.
     // El PROPVARIANT devuelto se libera solo (Drop llama a PropVariantClear).
-    let value = unsafe { store.GetValue(&PKEY_Device_FriendlyName) }
-        .ctx("IPropertyStore::GetValue(FriendlyName)")?;
+    let value = unsafe { store.GetValue(key) }.ctx("IPropertyStore::GetValue")?;
     // SAFETY: `value` es un PROPVARIANT inicializado; la cadena resultante se
     // reserva con CoTaskMemAlloc y pasa a `CoTaskMemString`.
     let text = unsafe { PropVariantToStringAlloc(&value) }.ctx("PropVariantToStringAlloc")?;
