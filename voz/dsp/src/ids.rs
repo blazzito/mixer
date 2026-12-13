@@ -20,8 +20,15 @@ pub fn output_key(id: &str) -> Option<String> {
 
 /// Versión del efecto: se sube cuando cambia lo que hace la DLL, y entonces
 /// Mixer ofrece actualizar la instalada (ver `tests/version_del_efecto.rs`).
-/// La 1 es la de Mixer 0.7.0, la primera con Mejorar sonido.
-pub const EFFECT_VERSION: u32 = 1;
+/// La 1 es la de Mixer 0.7.0, la primera con Mejorar sonido. La 2 deja abrir
+/// el micrófono con otros canales (WhatsApp pide mono a uno estéreo).
+pub const EFFECT_VERSION: u32 = 2;
+
+/// `APO_FLAG` de Mixer Voz: deben coincidir la frecuencia (4) y los bits (8),
+/// pero no los canales, que los cambia el efecto.
+pub const APO_FLAGS: u32 = 12;
+/// `APO_FLAG` de Mixer Sonido: además, los canales (2).
+pub const SOUND_FLAGS: u32 = 14;
 /// DWORD en la clave CLSID de cada efecto: la versión instalada. Falta en lo
 /// instalado antes de Mixer 0.9.
 pub const VERSION_VALUE: &str = "Version";

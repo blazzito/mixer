@@ -191,6 +191,8 @@ pub fn set_settings(
 #[tauri::command]
 pub fn window_ready(app: tauri::AppHandle) {
     crate::tray::show_when_ready(&app);
+    // Aquí la interfaz ya escucha: si hay versión nueva, el aviso le llega.
+    crate::updater::check_on_start(&app);
 }
 
 /// "Buscar actualizaciones" en la configuración (igual que en la bandeja).

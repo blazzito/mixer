@@ -1,18 +1,19 @@
 <script lang="ts">
-  // "Buscar actualizaciones…" (bandeja): Rust busca y avisa por eventos; aquí
+  // Actualizaciones: Rust busca y avisa por eventos; aquí
   // solo se muestra el resultado y se confirma la instalación. Las notas de
   // la versión se muestran como texto, nunca como HTML.
   import { tr } from "./i18n.svelte";
   import { onMount } from "svelte";
-  import { api, events, type UpdateStatus } from "./api";
+  import { api, events } from "./api";
   import Icon from "./Icon.svelte";
+  import { updates } from "./updates.svelte";
 
-  let status = $state<UpdateStatus | null>(null);
+  const status = $derived(updates.status);
   let dialog: HTMLDialogElement | undefined = $state();
   let firstButton: HTMLButtonElement | undefined = $state();
 
   onMount(() => {
-    const unlisten = events.onUpdateStatus((next) => (status = next));
+    const unlisten = events.onUpdateStatus((next) => updates.receive(next));
     return () => void unlisten.then((stop) => stop());
   });
 
@@ -31,16 +32,16 @@
   });
 
   function close(): void {
-    if (!busy) status = null;
+    if (!busy) updates.status = null;
   }
 
   async function install(): Promise<void> {
-    status = { state: "downloading", progress: 0 };
+    updates.status = { state: "downloading", progress: 0 };
     try {
       await api.installUpdate();
     } catch {
       // Rust ya mandó el estado de error (o no había nada pendiente).
-      if (status?.state === "downloading") status = { state: "error", action: "install" };
+      if (updates.status?.state === "downloading") updates.status = { state: "error", action: "install" };
     }
   }
 </script>
@@ -58,7 +59,7 @@
     // WebView2 puede cerrar con Esc aunque se cancele el evento (sin
     // interacción previa en la página): mientras trabaja, se vuelve a abrir.
     if (busy) dialog?.showModal();
-    else status = null;
+    else updates.status = null;
   }}
 >
   {#if status}

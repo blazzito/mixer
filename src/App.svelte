@@ -10,6 +10,8 @@
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import TitleBar from "./lib/TitleBar.svelte";
   import UpdateDialog from "./lib/UpdateDialog.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
+  import { updates } from "./lib/updates.svelte";
   import Column from "./lib/Column.svelte";
   import DeviceSelect from "./lib/DeviceSelect.svelte";
   import DragLayer from "./lib/DragLayer.svelte";
@@ -111,7 +113,7 @@
 {#if mixer.data}
   {@const data = mixer.data}
   <div class="app">
-    {#if data.warnings.length > 0 || data.devices.length === 0 || mixer.effectsNotice}
+    {#if data.warnings.length > 0 || data.devices.length === 0 || mixer.effectsNotice || updates.found}
       <div class="warnings">
         {#if data.devices.length === 0}
           <div class="warning" role="status">
@@ -124,6 +126,7 @@
             </span>
           </div>
         {/if}
+        <UpdateNotice />
         <EffectsNotice dismissable />
         {#each data.warnings as warning, i (i)}
           <div class="warning" role="status">

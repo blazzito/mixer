@@ -257,6 +257,8 @@ pub struct Settings {
     /// Icono siempre visible junto al reloj (ver `tray_pin`). `None`: Mixer
     /// aún no lo ha activado por primera vez.
     pub tray_visible: Option<bool>,
+    /// Buscar una versión nueva al abrir Mixer (solo avisa; no descarga).
+    pub check_updates: bool,
 }
 
 /// Avisos en pantalla: dónde salen y cuáles.
@@ -311,6 +313,7 @@ pub struct SettingsPatch {
     pub osd: Option<OsdSettings>,
     pub language: Option<crate::i18n::Language>,
     pub tray_visible: Option<bool>,
+    pub check_updates: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -324,6 +327,7 @@ impl SettingsPatch {
             osd: self.osd.map_or(current.osd, OsdSettings::normalized),
             language: self.language.unwrap_or(current.language),
             tray_visible: self.tray_visible.or(current.tray_visible),
+            check_updates: self.check_updates.unwrap_or(current.check_updates),
         }
     }
 }
@@ -345,6 +349,7 @@ impl Default for Settings {
             osd: OsdSettings::default(),
             language: crate::i18n::Language::Auto,
             tray_visible: None,
+            check_updates: true,
         }
     }
 }

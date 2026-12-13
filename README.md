@@ -32,7 +32,7 @@ Mezclador de audio por canales para Windows 11, ligero y sin cuentas: agrupa tus
 - **Cerrar la ventana la oculta** en la bandeja; Mixer sigue funcionando. Para cerrarlo del todo: Salir en la bandeja.
 - **Tema oscuro y claro**.
 - **Español e inglés**: por defecto, el idioma de Windows; se cambia en Configuración > General.
-- **Actualizaciones firmadas**, solo cuando eliges "Buscar actualizaciones...". No hay comprobaciones automáticas.
+- **Actualizaciones firmadas**: al abrirse, Mixer mira en GitHub si hay una versión nueva y te avisa (se apaga en Configuración > Acerca de). Solo descarga e instala si tú lo aceptas.
 - **Recuerda todo** (canales, asignaciones, ajustes, tamaño y posición de la ventana) en `config.json`, con copia de seguridad automática.
 - Una sola instancia: abrir Mixer otra vez muestra la ventana existente.
 
@@ -50,7 +50,7 @@ Por defecto, Mixer se inicia con Windows y arranca minimizado en la bandeja; amb
 ## Privacidad y seguridad
 
 - **Sin telemetría** ni cuentas.
-- **Sin red**, salvo cuando eliges "Buscar actualizaciones...": entonces lee `latest.json` del último release en GitHub y, si aceptas actualizar, descarga el instalador. El actualizador verifica la firma del instalador con la clave pública incluida en la app antes de ejecutarlo.
+- **Sin red**, salvo para las actualizaciones: al abrirse (se apaga en Configuración > Acerca de) y cuando eliges "Buscar actualizaciones...", lee `latest.json` del último release en GitHub. No envía datos tuyos; GitHub ve tu dirección IP, como en cualquier visita. Solo si aceptas actualizar descarga el instalador. El actualizador verifica la firma del instalador con la clave pública incluida en la app antes de ejecutarlo.
 - **Qué escribe en tu equipo:**
   - `%APPDATA%\Mixer\` (`config.json`, su copia `config.json.bak` y los registros en `logs\`, como máximo 5 archivos de 1 MB). Si un archivo no se puede leer, se aparta como `<nombre>.dañado` en vez de borrarse. La versión de desarrollo usa `%APPDATA%\Mixer-dev\`.
   - El valor `Mixer` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Iniciar con Windows). Al desactivar la opción también se borra su entrada en `...\Explorer\StartupApproved\Run`. El desinstalador quita ambos.

@@ -10,6 +10,7 @@
   import { drag, DROP_MS } from "./drag.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
+  import { mixer } from "./mixer.svelte";
   import { motionMs } from "./motion";
   import { reorder } from "./reorder.svelte";
   import PercentInput from "./PercentInput.svelte";
@@ -70,6 +71,10 @@
     inactive?: boolean;
   } = $props();
 
+  // Las apagadas van aparte, plegadas, para que la lista no se haga eterna.
+  const open = $derived(apps.filter((app) => app.running));
+  const off = $derived(apps.filter((app) => !app.running));
+  const showOff = $derived(mixer.showOff.has(zone));
   const target = $derived(!zoneBody && drag.app !== null && drag.over === zone);
   const moving = $derived(channelId !== undefined && reorder.id === channelId);
 </script>
@@ -165,13 +170,37 @@
       {#if zoneBody}
         {@render zoneBody()}
       {:else}
-      {#each apps as app (app.exe)}
+      {#each open as app (app.exe)}
         <div class="slot" animate:flip={{ duration: motionMs(DROP_MS) }}>
           <AppChip {app} {color} {zone} />
         </div>
       {:else}
-        <p class="empty">{emptyText ?? tr("Arrastra aquí una app", "Drag an app here")}</p>
+        <p class="empty">
+          {emptyText ??
+            (off.length > 0
+              ? tr("Ninguna app abierta", "No open apps")
+              : tr("Arrastra aquí una app", "Drag an app here"))}
+        </p>
       {/each}
+      {#if off.length > 0}
+        <button
+          type="button"
+          class="off-toggle"
+          aria-expanded={showOff}
+          title={off.map((app) => app.name).join(", ")}
+          onclick={() => mixer.toggleOff(zone)}
+        >
+          <span class="arrow" class:down={showOff} aria-hidden="true"><Icon name="chevron" size={12} /></span>
+          {tr("Apagadas", "Off")} ({off.length})
+        </button>
+        {#if showOff}
+          {#each off as app (app.exe)}
+            <div class="slot" animate:flip={{ duration: motionMs(DROP_MS) }}>
+              <AppChip {app} {color} {zone} />
+            </div>
+          {/each}
+        {/if}
+      {/if}
       {/if}
       {@render zoneFooter?.()}
     </div>
@@ -431,6 +460,39 @@
 
   .slot {
     max-width: 100%;
+  }
+
+  .off-toggle {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 2px var(--space-2) 2px 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .off-toggle:hover {
+    color: var(--text);
+  }
+
+  .off-toggle:focus-visible {
+    outline: 2px solid var(--color);
+    outline-offset: -2px;
+  }
+
+  .arrow {
+    display: flex;
+    transform: rotate(-90deg);
+  }
+
+  .arrow.down {
+    transform: none;
   }
 
   .empty {

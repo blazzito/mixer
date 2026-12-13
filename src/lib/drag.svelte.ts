@@ -79,6 +79,8 @@ class Drag {
       // Solo hay animación si la app sigue ahí y de verdad cambió de zona.
       if (mixer.assignApp(app.exe, target === UNASSIGNED ? null : target)) {
         this.#landing = landing;
+        // Una app apagada cae en "Apagadas": se despliega para que se vea.
+        if (!app.running && target !== UNASSIGNED) mixer.showOff.add(target);
       }
     }
     this.app = null;

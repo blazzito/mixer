@@ -34,7 +34,7 @@ The interface is in Spanish.
 - **Closing the window hides it** to the tray; Mixer keeps working. To exit completely: Quit in the tray menu.
 - **Dark and light theme**.
 - **English and Spanish**: by default, the Windows language; you can change it in Settings > General.
-- **Signed updates**, only when you choose "Check for updates...". There are no automatic checks.
+- **Signed updates**: when it opens, Mixer looks on GitHub for a new version and tells you (you can turn it off in Settings > About). It only downloads and installs if you accept.
 - **Remembers everything** (channels, assignments, settings, window size and position) in `config.json`, with an automatic backup copy.
 - Single instance: opening Mixer again shows the existing window.
 
@@ -52,7 +52,7 @@ By default Mixer starts with Windows and starts minimized to the tray; both opti
 ## Privacy and security
 
 - **No telemetry** and no accounts.
-- **No network**, except when you choose "Check for updates...": it then reads `latest.json` from the latest GitHub release and, if you accept the update, downloads the installer. The updater verifies the installer's signature against the public key built into the app before running it.
+- **No network**, except for updates: when it opens (you can turn it off in Settings > About) and when you choose "Check for updates...", it reads `latest.json` from the latest GitHub release. It sends none of your data; GitHub sees your IP address, as with any visit. It only downloads the installer if you accept the update. The updater verifies the installer's signature against the public key built into the app before running it.
 - **What it writes on your computer:**
   - `%APPDATA%\Mixer\` (`config.json`, its backup `config.json.bak`, and logs in `logs\`, at most 5 files of 1 MB). A file that cannot be read is set aside as `<name>.dañado` instead of being deleted. The development build uses `%APPDATA%\Mixer-dev\`.
   - The `Mixer` value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (Start with Windows). Turning the option off also deletes its entry in `...\Explorer\StartupApproved\Run`. The uninstaller removes both.

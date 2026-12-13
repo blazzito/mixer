@@ -249,11 +249,23 @@ class Mixer {
 
   // --- Consultas -------------------------------------------------------------
 
+  /** Primero las que suenan, luego las abiertas y al final las apagadas;
+   * dentro de cada grupo se conserva el orden de Rust (por nombre). */
   appsIn(channelId: string | null): AppInfo[] {
-    return (this.data?.apps ?? []).filter(
-      (app) =>
-        app.channelId === channelId && (channelId !== null || app.running),
-    );
+    const rank = (app: AppInfo): number => (app.active ? 0 : app.running ? 1 : 2);
+    return (this.data?.apps ?? [])
+      .filter(
+        (app) =>
+          app.channelId === channelId && (channelId !== null || app.running),
+      )
+      .sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** Canales con la sección "Apagadas" desplegada. */
+  showOff = new SvelteSet<string>();
+
+  toggleOff(channelId: string): void {
+    if (!this.showOff.delete(channelId)) this.showOff.add(channelId);
   }
 
   /** "Sin asignar" dividido: las que se muestran y las que están en silencio

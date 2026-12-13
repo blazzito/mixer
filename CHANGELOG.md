@@ -3,6 +3,17 @@
 Cada sección es una versión. Mixer muestra la de la versión nueva al abrirse
 tras actualizar, y `scripts/release.ps1` la publica como notas del release.
 
+## 0.9.1
+
+- Al abrirse, Mixer avisa si hay una versión nueva. Solo mira en GitHub;
+  no descarga nada sin tu permiso. Se apaga en Configuración > Acerca de.
+- La lista de aplicaciones de cada canal es más corta: primero las que
+  están sonando, luego las abiertas, y las demás en "Apagadas", que se
+  despliega con un clic.
+- Corregido: con Mejorar voz en un micrófono estéreo, WhatsApp (y otras
+  apps de llamadas) decía que el micrófono no estaba disponible. Al abrir
+  Mixer, acepta el aviso para actualizar los efectos.
+
 ## 0.9.0
 
 - Prioridad de dispositivos: ordena las salidas de cada canal (y los

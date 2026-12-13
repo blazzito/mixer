@@ -773,12 +773,24 @@
         <div class="row">
           <span class="text">
             <span class="label">{tr("Versión", "Version")} {version ?? "—"}</span>
-            <span class="hint">{tr("Solo se conecta a internet cuando lo pides.", "It only goes online when you ask.")}</span>
+            <span class="hint">{tr("Las actualizaciones se publican en GitHub.", "Updates are published on GitHub.")}</span>
           </span>
           <button type="button" class="secondary" onclick={checkUpdates}>
             {tr("Buscar actualizaciones", "Check for updates")}
           </button>
         </div>
+        <label class="row">
+          <span class="text">
+            <span class="label">{tr("Avisar si hay una versión nueva", "Tell me about new versions")}</span>
+            <span class="hint">{tr("La busca en GitHub al abrir Mixer. No descarga nada sin tu permiso.", "Looks on GitHub when Mixer opens. Nothing is downloaded without your permission.")}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.checkUpdates}
+            onchange={(e) => mixer.updateSettings({ checkUpdates: e.currentTarget.checked })}
+          />
+        </label>
         <div class="row">
           <span class="text">
             <span class="label">{tr("Novedades de esta versión", "What's new in this version")}</span>
@@ -792,7 +804,10 @@
         <h3 id="settings-privacy">{tr("Privacidad", "Privacy")}</h3>
         <ul class="facts">
           <li>{tr("Sin cuentas ni telemetría.", "No accounts or telemetry.")}</li>
-          <li>{tr("Solo se conecta a internet cuando buscas actualizaciones.", "It only goes online when you check for updates.")}</li>
+          <li>{tr(
+              "Solo se conecta a internet para buscar actualizaciones en GitHub: al abrirse (se puede apagar) y cuando lo pides.",
+              "It only goes online to look for updates on GitHub: when it opens (you can turn it off) and when you ask.",
+            )}</li>
           <li>
             {tr(
               "No graba ni guarda audio: Mejorar voz y Mejorar sonido lo procesan al vuelo.",

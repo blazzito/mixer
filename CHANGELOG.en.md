@@ -5,6 +5,17 @@ Mixer shows the new version's section in its language when it opens after
 an update, and `scripts/release.ps1` publishes both as the release notes.
 Versions before 0.7.0 only have Spanish notes.
 
+## 0.9.1
+
+- When it opens, Mixer tells you if there's a new version. It only looks
+  on GitHub; nothing is downloaded without your permission. Turn it off
+  in Settings > About.
+- Each channel's app list is shorter: first the apps that are playing,
+  then the open ones, and the rest under "Off", which opens with a click.
+- Fixed: with Enhance voice on a stereo microphone, WhatsApp (and other
+  calling apps) said the microphone was unavailable. When you open Mixer,
+  accept the notice to update the effects.
+
 ## 0.9.0
 
 - Device priority: sort each channel's outputs (and the microphones) by

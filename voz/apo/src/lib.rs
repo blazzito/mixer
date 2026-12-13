@@ -34,7 +34,7 @@ use windows::Win32::Foundation::{
     S_FALSE,
 };
 use windows::Win32::Media::Audio::Apo::{
-    APO_CONNECTION_DESCRIPTOR, APO_CONNECTION_PROPERTY, APO_FLAG_DEFAULT, APO_REG_PROPERTIES,
+    APO_CONNECTION_DESCRIPTOR, APO_CONNECTION_PROPERTY, APO_FLAG, APO_REG_PROPERTIES,
     APOERR_ALREADY_INITIALIZED, APOERR_ALREADY_UNLOCKED, APOERR_APO_LOCKED,
     APOERR_FORMAT_NOT_SUPPORTED, APOERR_NUM_CONNECTIONS_INVALID, APOInitBaseStruct,
     APOInitSystemEffects, BUFFER_SILENT, BUFFER_VALID, IAudioMediaType, IAudioProcessingObject,
@@ -77,6 +77,14 @@ impl Kind {
             Self::Voice => CLSID_MIXER_VOZ,
             Self::Sound => CLSID_MIXER_SONIDO,
         }
+    }
+
+    /// Lo que debe coincidir entre la entrada y la salida (`APO_FLAG`).
+    fn flags(self) -> APO_FLAG {
+        APO_FLAG(match self {
+            Self::Voice => voz_dsp::ids::APO_FLAGS as i32,
+            Self::Sound => voz_dsp::ids::SOUND_FLAGS as i32,
+        })
     }
 
     fn name(self) -> &'static str {
@@ -307,7 +315,13 @@ struct State {
 
 /// Lo que se prepara en `LockForProcess`, fuera del tiempo real.
 struct Locked {
+    /// Canales de la entrada: con los que se procesa.
     channels: usize,
+    /// Canales que pide la app. En un micrófono pueden ser otros (una
+    /// llamada suele pedir mono a un micrófono estéreo).
+    out_channels: usize,
+    /// Para procesar antes de cambiar de canales; vacío si son los mismos.
+    scratch: Vec<f32>,
     max_frames: usize,
     rate: f32,
     chain: Chain,
@@ -416,6 +430,26 @@ fn float_format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
     ok.then_some(format)
 }
 
+/// Pasa `src` (de `from` canales) a `dst` (de `to`): a mono, la media; desde
+/// mono, el mismo sonido en todos; si no, canal a canal y silencio en los que
+/// sobren. En tiempo real: no reserva memoria ni puede fallar.
+fn convert_channels(src: &[f32], from: usize, dst: &mut [f32], to: usize) {
+    if from == 0 || to == 0 {
+        return;
+    }
+    for (input, output) in src.chunks_exact(from).zip(dst.chunks_exact_mut(to)) {
+        if to == 1 {
+            output.fill(input.iter().sum::<f32>() / from as f32);
+        } else if from == 1 {
+            output.fill(input.iter().sum());
+        } else {
+            for (i, slot) in output.iter_mut().enumerate() {
+                *slot = input.get(i).copied().unwrap_or(0.0);
+            }
+        }
+    }
+}
+
 /// GUID del micrófono donde está el efecto, de los datos de `Initialize`
 /// (APOInitSystemEffects y sus sucesores empiezan igual). `None` si Windows
 /// no lo da: entonces valen los ajustes generales.
@@ -469,7 +503,7 @@ impl IAudioProcessingObject_Impl for VozApo_Impl {
         guard(Err(E_FAIL.into()), || {
             let props = APO_REG_PROPERTIES {
                 clsid: self.kind.clsid(),
-                Flags: APO_FLAG_DEFAULT,
+                Flags: self.kind.flags(),
                 szFriendlyName: wide(self.kind.name()),
                 szCopyrightInfo: wide("Mixer (MIT)"),
                 u32MajorVersion: 1,
@@ -576,13 +610,17 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             else {
                 return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
             };
-            if in_fmt.dwSamplesPerFrame != out_fmt.dwSamplesPerFrame
+            // En un micrófono, si la app pide otros canales, Windows espera que
+            // los cambie el efecto: negarse dejaría a la app sin micrófono.
+            let same_channels = in_fmt.dwSamplesPerFrame == out_fmt.dwSamplesPerFrame;
+            if (!same_channels && self.kind != Kind::Voice)
                 || in_fmt.fFramesPerSecond != out_fmt.fFramesPerSecond
                 || output.u32MaxFrameCount < input.u32MaxFrameCount
             {
                 return Err(APOERR_FORMAT_NOT_SUPPORTED.into());
             }
             let channels = in_fmt.dwSamplesPerFrame as usize;
+            let max_frames = input.u32MaxFrameCount as usize;
             let rate = in_fmt.fFramesPerSecond;
             let mut state = self.state();
             if state.locked.is_some() {
@@ -617,7 +655,12 @@ impl IAudioProcessingObjectConfiguration_Impl for VozApo_Impl {
             };
             state.locked = Some(Locked {
                 channels,
-                max_frames: input.u32MaxFrameCount as usize,
+                out_channels: out_fmt.dwSamplesPerFrame as usize,
+                scratch: match same_channels {
+                    true => Vec::new(),
+                    false => vec![0.0; max_frames.saturating_mul(channels)],
+                },
+                max_frames,
                 rate,
                 chain,
             });
@@ -664,6 +707,30 @@ impl IAudioProcessingObjectRT_Impl for VozApo_Impl {
             output.u32ValidFrameCount = frames as u32;
             output.u32BufferFlags = BUFFER_VALID;
             if input.pBuffer == 0 || output.pBuffer == 0 || len == 0 {
+                return;
+            }
+            if locked.out_channels != locked.channels {
+                let Some(work) = locked.scratch.get_mut(..len) else {
+                    return;
+                };
+                if input.u32BufferFlags == BUFFER_SILENT {
+                    work.fill(0.0);
+                } else {
+                    // SAFETY: la entrada tiene al menos `max_frames` cuadros
+                    // de `channels` muestras f32 y `frames` está acotado a
+                    // eso. `work` es memoria propia: no se pisan.
+                    let src =
+                        unsafe { std::slice::from_raw_parts(input.pBuffer as *const f32, len) };
+                    work.copy_from_slice(src);
+                }
+                locked.chain.process(work);
+                let out_len = frames * locked.out_channels;
+                // SAFETY: la salida tiene al menos `max_frames` cuadros de
+                // `out_channels` muestras f32 (lo dijo en LockForProcess). La
+                // entrada ya no se usa, así que da igual si son el mismo búfer.
+                let out =
+                    unsafe { std::slice::from_raw_parts_mut(output.pBuffer as *mut f32, out_len) };
+                convert_channels(work, locked.channels, out, locked.out_channels);
                 return;
             }
             // SAFETY: los búferes de Windows tienen al menos `max_frames`
@@ -810,9 +877,12 @@ mod tests {
     }
 
     fn lock(apo: &IAudioProcessingObject, float: bool) -> Result<()> {
-        let format = media(float, 2);
-        let mut input = descriptor(&format, 480);
-        let mut output = descriptor(&format, 480);
+        lock_channels(apo, float, 2, 2)
+    }
+
+    fn lock_channels(apo: &IAudioProcessingObject, float: bool, from: u32, to: u32) -> Result<()> {
+        let mut input = descriptor(&media(float, from), 480);
+        let mut output = descriptor(&media(float, to), 480);
         let ins = [&raw const input];
         let outs = [&raw const output];
         let config: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
@@ -827,10 +897,20 @@ mod tests {
     }
 
     fn process(apo: &IAudioProcessingObject, input: &[f32], out: &mut [f32], silent: bool) -> u32 {
+        process_channels(apo, input, 2, out, silent)
+    }
+
+    fn process_channels(
+        apo: &IAudioProcessingObject,
+        input: &[f32],
+        from: usize,
+        out: &mut [f32],
+        silent: bool,
+    ) -> u32 {
         let rt: IAudioProcessingObjectRT = apo.cast().unwrap();
         let input = APO_CONNECTION_PROPERTY {
             pBuffer: input.as_ptr() as usize,
-            u32ValidFrameCount: (input.len() / 2) as u32,
+            u32ValidFrameCount: (input.len() / from) as u32,
             u32BufferFlags: if silent { BUFFER_SILENT } else { BUFFER_VALID },
             u32Signature: 0,
         };
@@ -843,6 +923,50 @@ mod tests {
         // SAFETY: búferes de prueba del tamaño anunciado.
         unsafe { rt.APOProcess(1, ins.as_ptr(), 1, outs.as_mut_ptr()) };
         output.u32ValidFrameCount
+    }
+
+    #[test]
+    fn cambia_de_canales() {
+        let mut mono = [9.0; 2];
+        convert_channels(&[0.2, 0.4, -1.0, 1.0], 2, &mut mono, 1);
+        assert!((mono[0] - 0.3).abs() < 1e-6 && mono[1] == 0.0);
+        let mut stereo = [9.0; 4];
+        convert_channels(&[0.5, -0.25], 1, &mut stereo, 2);
+        assert_eq!(stereo, [0.5, 0.5, -0.25, -0.25]);
+        let mut four = [9.0; 4];
+        convert_channels(&[0.1, 0.2], 2, &mut four, 4);
+        assert_eq!(four, [0.1, 0.2, 0.0, 0.0]);
+        let mut two = [9.0; 2];
+        convert_channels(&[0.1, 0.2, 0.3, 0.4], 4, &mut two, 2);
+        assert_eq!(two, [0.1, 0.2]);
+    }
+
+    /// WhatsApp pide mono a un micrófono estéreo: negarse lo dejaba sin
+    /// micrófono. Y al revés.
+    #[test]
+    fn el_microfono_se_abre_con_otros_canales() {
+        for (from, to) in [(2_usize, 1_usize), (1, 2)] {
+            let apo = create();
+            lock_channels(&apo, true, from as u32, to as u32).unwrap();
+            // SAFETY: llamada COM normal.
+            assert_eq!(unsafe { apo.GetInputChannelCount() }.unwrap(), from as u32);
+            // Un tono de 1 kHz igual en todos los canales.
+            let input: Vec<f32> = (0..480 * from)
+                .map(|i| ((i / from) as f32 * std::f32::consts::TAU / 48.0).sin() * 0.25)
+                .collect();
+            // Muestras de más: no se debe escribir fuera de lo anunciado.
+            let mut out = vec![9.0_f32; 480 * to + 8];
+            for _ in 0..50 {
+                assert_eq!(process_channels(&apo, &input, from, &mut out, false), 480);
+            }
+            let (sound, rest) = out.split_at(480 * to);
+            let peak = sound.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!((0.1..0.5).contains(&peak), "{from}->{to}: {peak}");
+            assert!(sound.chunks_exact(to).all(|c| c.iter().all(|s| *s == c[0])));
+            assert!(rest.iter().all(|s| *s == 9.0));
+        }
+        // El de las salidas va después de la mezcla: ahí no cambian.
+        assert!(lock_channels(&create_kind(Kind::Sound), true, 2, 1).is_err());
     }
 
     #[test]

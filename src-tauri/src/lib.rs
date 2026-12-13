@@ -101,7 +101,7 @@ pub fn run() -> Result<(), String> {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main(app);
         }))
-        // Solo se usa desde Rust, al pulsar "Buscar actualizaciones…".
+        // Solo se usa desde Rust (ver `updater`).
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::Updates::default())
         .invoke_handler(tauri::generate_handler![

@@ -1,5 +1,6 @@
-//! "Buscar actualizaciones…" (bandeja). Es lo único de Mixer que usa la red,
-//! y solo cuando el usuario lo pide: no hay comprobaciones automáticas.
+//! Actualizaciones: lo único de Mixer que usa la red. Busca al pulsar
+//! "Buscar actualizaciones…" y, si no se apaga en Configuración, una vez al
+//! abrir Mixer. Nunca descarga nada sin que el usuario lo acepte.
 //!
 //! Lee `latest.json` de la última versión en GitHub Releases
 //! (`plugins.updater.endpoints` en tauri.conf.json) y el plugin verifica la
@@ -27,18 +28,81 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// Límite para descargar el instalador (~2-3 MB).
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Esperas antes de cada intento al abrir Mixer. Al iniciar con Windows la
+/// red puede tardar en estar lista.
+const START_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+
+/// Qué está haciendo el actualizador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Idle,
+    /// Buscando solo, al abrir Mixer: solo avisa si hay versión nueva.
+    Quiet,
+    /// Algo que pidió el usuario: se le cuenta todo.
+    Asked,
+}
+
+/// Qué hacer cuando el usuario pide buscar.
+#[derive(Debug, PartialEq, Eq)]
+enum Ask {
+    Start,
+    /// Ya se estaba buscando en silencio: vale ese resultado.
+    Join,
+    /// Ya hay una búsqueda o descarga a la vista.
+    Busy,
+}
+
+impl Phase {
+    fn ask(&mut self) -> Ask {
+        match std::mem::replace(self, Self::Asked) {
+            Self::Idle => Ask::Start,
+            Self::Quiet => Ask::Join,
+            Self::Asked => Ask::Busy,
+        }
+    }
+
+    /// Empieza `next` solo si no había nada en curso.
+    fn begin(&mut self, next: Self) -> bool {
+        let idle = *self == Self::Idle;
+        if idle {
+            *self = next;
+        }
+        idle
+    }
+}
+
 /// Actualización encontrada, a la espera de que el usuario la acepte.
 #[derive(Default)]
 pub struct Updates {
     pending: Mutex<Option<Update>>,
-    busy: AtomicBool,
+    phase: Mutex<Phase>,
+    /// Ya se buscó al abrir (la interfaz puede recargarse).
+    started: AtomicBool,
 }
 
 impl Updates {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Termina lo que hubiera en curso y dice qué era.
+    fn finish(&self) -> Phase {
+        std::mem::take(&mut *self.phase())
+    }
+
     fn set_pending(&self, update: Option<Update>) {
         if let Ok(mut pending) = self.pending.lock() {
             *pending = update;
         }
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending.lock().is_ok_and(|p| p.is_some())
     }
 
     fn take_pending(&self) -> Option<Update> {
@@ -56,40 +120,97 @@ pub fn check(app: &AppHandle) {
         return;
     };
     crate::tray::show_main(app);
-    if updates.busy.swap(true, Ordering::AcqRel) {
-        return; // ya hay una búsqueda o descarga en curso
+    {
+        // Se avisa con la fase tomada: el resultado de la búsqueda que ya
+        // estuviera en curso no puede adelantarse a "Buscando…".
+        let mut phase = updates.phase();
+        let ask = phase.ask();
+        if ask == Ask::Busy {
+            return;
+        }
+        emit(app, json!({ "state": "checking" }));
+        if ask == Ask::Join {
+            return;
+        }
     }
     // Lo encontrado en una búsqueda anterior ya no vale.
     updates.set_pending(None);
-    emit(app, json!({ "state": "checking" }));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = match updater(&app) {
-            Ok(updater) => updater.check().await,
-            Err(e) => Err(e),
-        };
-        let current = app.package_info().version.to_string();
-        let updates = app.state::<Updates>();
-        match result {
-            Ok(Some(update)) => {
-                let payload = json!({
-                    "state": "available",
-                    "version": update.version,
-                    "current": current,
-                    "notes": update.body,
-                });
-                // Se guarda antes de avisar: "Actualizar" ya la encuentra.
-                updates.set_pending(Some(update));
-                emit(&app, payload);
+        search(&app).await;
+    });
+}
+
+/// Al abrir Mixer: busca sin molestar. Solo se nota si hay versión nueva; si
+/// no hay red, lo reintenta un par de veces y lo deja.
+pub fn check_on_start(app: &AppHandle) {
+    let Some(updates) = app.try_state::<Updates>() else {
+        return;
+    };
+    if updates.started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    // Un hilo propio, que casi siempre duerme y termina solo.
+    std::thread::spawn(move || {
+        for delay in START_DELAYS {
+            std::thread::sleep(delay);
+            // Se mira cada vez: pudo apagarse mientras esperaba.
+            let enabled = app
+                .try_state::<Tray>()
+                .is_some_and(|tray| tray.settings().check_updates);
+            let updates = app.state::<Updates>();
+            if !enabled || updates.has_pending() || !updates.phase().begin(Phase::Quiet) {
+                return;
             }
-            Ok(None) => emit(&app, json!({ "state": "upToDate", "current": current })),
-            Err(e) => {
-                logs::warn(&format!("No se pudo buscar actualizaciones: {e}"));
-                emit(&app, json!({ "state": "error", "action": "check" }));
+            if tauri::async_runtime::block_on(search(&app)) {
+                return;
             }
         }
-        updates.busy.store(false, Ordering::Release);
     });
+}
+
+/// Busca y avisa a la ventana según la fase en que termine. `false` si no se
+/// pudo consultar.
+async fn search(app: &AppHandle) -> bool {
+    let result = match updater(app) {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    let current = app.package_info().version.to_string();
+    let updates = app.state::<Updates>();
+    match result {
+        Ok(Some(update)) => {
+            let (version, notes) = (update.version.clone(), update.body.clone());
+            // Se guarda antes de avisar: "Actualizar" ya la encuentra.
+            updates.set_pending(Some(update));
+            let quiet = updates.finish() == Phase::Quiet;
+            emit(
+                app,
+                json!({
+                    "state": "available",
+                    "version": version,
+                    "current": current,
+                    "notes": notes,
+                    "quiet": quiet,
+                }),
+            );
+            true
+        }
+        Ok(None) => {
+            if updates.finish() != Phase::Quiet {
+                emit(app, json!({ "state": "upToDate", "current": current }));
+            }
+            true
+        }
+        Err(e) => {
+            logs::warn(&format!("No se pudo buscar actualizaciones: {e}"));
+            if updates.finish() != Phase::Quiet {
+                emit(app, json!({ "state": "error", "action": "check" }));
+            }
+            false
+        }
+    }
 }
 
 /// Antes de lanzar el instalador (el plugin cierra Mixer con
@@ -120,11 +241,11 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
     let updates = app
         .try_state::<Updates>()
         .ok_or("El actualizador no está listo")?;
-    if updates.busy.swap(true, Ordering::AcqRel) {
+    if !updates.phase().begin(Phase::Asked) {
         return Err("Ya hay una actualización en curso".into());
     }
     let Some(mut update) = updates.take_pending() else {
-        updates.busy.store(false, Ordering::Release);
+        updates.finish();
         return Err("No hay ninguna actualización pendiente".into());
     };
     // El plugin no hereda el tiempo límite de la búsqueda para la descarga.
@@ -162,10 +283,29 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
         }
         // Se conserva para poder reintentar desde el aviso.
         updates.set_pending(Some(update));
-        updates.busy.store(false, Ordering::Release);
+        updates.finish();
         emit(&app, json!({ "state": "error", "action": "install" }));
         return Err("No se pudo instalar la actualización".into());
     }
-    updates.busy.store(false, Ordering::Release);
+    updates.finish();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn una_busqueda_a_la_vez_y_la_pedida_se_ve() {
+        let mut phase = Phase::default();
+        assert!(phase.begin(Phase::Quiet));
+        assert!(!phase.begin(Phase::Quiet), "ya se está buscando");
+        // El usuario la pide mientras se busca en silencio: verá el resultado.
+        assert_eq!(phase.ask(), Ask::Join);
+        assert_eq!(phase, Phase::Asked);
+        assert_eq!(phase.ask(), Ask::Busy);
+        assert!(!phase.begin(Phase::Asked));
+        phase = Phase::Idle;
+        assert_eq!(phase.ask(), Ask::Start);
+    }
 }

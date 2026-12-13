@@ -66,6 +66,8 @@ export interface Settings {
   language: LanguageSetting;
   /** Icono siempre visible junto al reloj (null: aún sin activar). */
   trayVisible: boolean | null;
+  /** Buscar una versión nueva al abrir Mixer (solo avisa). */
+  checkUpdates: boolean;
 }
 
 export type LanguageSetting = "auto" | "es" | "en";
@@ -310,11 +312,18 @@ export interface ChannelPatch {
   color?: string;
 }
 
-/** Estado de "Buscar actualizaciones…" (lo manda Rust). */
+/** Estado de las actualizaciones (lo manda Rust). */
 export type UpdateStatus =
   | { state: "checking" }
   | { state: "upToDate"; current: string }
-  | { state: "available"; version: string; current: string; notes: string | null }
+  /** `quiet`: se encontró al abrir Mixer, sin que el usuario lo pidiera. */
+  | {
+      state: "available";
+      version: string;
+      current: string;
+      notes: string | null;
+      quiet: boolean;
+    }
   /** `progress` es null si no se conoce el tamaño de la descarga. */
   | { state: "downloading"; progress: number | null }
   | { state: "error"; action: "check" | "install" };

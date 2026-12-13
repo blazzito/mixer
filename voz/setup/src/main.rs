@@ -494,13 +494,17 @@ fn register_one(dll: &Path, id: &str, name: &str, version: u32) -> Res<()> {
     server.set_string("", dll.to_string_lossy()).map_err(err)?;
     server.set_string("ThreadingModel", "Both").map_err(err)?;
 
+    let flags = match id == ids::APO_CLSID {
+        true => ids::APO_FLAGS,
+        false => ids::SOUND_FLAGS,
+    };
     let apo = LOCAL_MACHINE.create(apo_key(id)).map_err(err)?;
     apo.set_string("FriendlyName", name).map_err(err)?;
     apo.set_string("Copyright", "Mixer (MIT)").map_err(err)?;
     for (name, value) in [
         ("MajorVersion", 1),
         ("MinorVersion", 0),
-        ("Flags", 14), // APO_FLAG_DEFAULT
+        ("Flags", flags),
         ("MinInputConnections", 1),
         ("MaxInputConnections", 1),
         ("MinOutputConnections", 1),
